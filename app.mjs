@@ -1,4 +1,4 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=6';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=9';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=8';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
@@ -7,7 +7,7 @@ import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
 const stage = new Stage(ui);
-const sound = new Orchestra();
+const sound = new Orchestra(ui.soundBank ? JSON.parse(ui.soundBank.textContent) : null);
 const bands = Array.from({length:6}, (_, i) => makeBand(i+1));
 let players = bands[0];
 const sizeButtons = ui.lineup.querySelectorAll('button');
@@ -36,6 +36,16 @@ function audioStatus(text, error = false) {
   ui.audioStatus.classList.toggle('error', error);
 }
 
+const interrupted = '音频已暂停，点顶部「试音」恢复。';
+sound.onState = state => {
+  if (state === 'interrupted' || state === 'suspended') {
+    audioStatus(interrupted,true);
+    if (session) players.forEach(stopPlayer);
+  } else if (state === 'running' && ui.audioStatus.textContent === interrupted) {
+    audioStatus('');
+  }
+};
+
 function audioBlocked(player, part) {
   if (sound.volume === 0) audioStatus('总音量为零，点击顶部扬声器恢复声音。',true);
   else if (player.muted) audioStatus('舞者 '+(player.id+1)+' 已静音，请点击乐器旁的扬声器。',true);
@@ -62,20 +72,25 @@ ui.testSound.onclick = async () => {
   const id = ++previewId;
   if (audioBlocked(player)) return;
   ui.testSound.disabled = true;
-  audioStatus('正在加载音色，首次打开可能需要一点时间…');
+  audioStatus('正在开启声音…');
   try {
     await sound.start([player.kind]);
     if (id !== previewId || audioBlocked(player)) return;
-    if (session) session.sounds[player.id] = 'ready';
+    if (session) {
+      session.sounds[player.id] = 'ready';
+      for (const p of players) {
+        if (session.sounds[p.id] === 'failed') prepareInstrument(session,p);
+      }
+    }
     const started = performance.now();
     sound.preview(player.kind);
     audioStatus('正在试奏'+instruments[player.kind]+'…');
     setTimeout(() => {
       if (id !== previewId || audioBlocked(player)) return;
       if (lastOutput >= started) {
-        audioStatus('已检测到声音输出。若仍听不到，请检查浏览器标签页静音和电脑的输出设备。');
+        audioStatus('已检测到声音输出。若听不到，请检查静音、媒体音量和蓝牙设备。');
       } else {
-        audioStatus('浏览器未输出音频，请用 Edge 或 Chrome 打开本页后再点「试音」。',true);
+        audioStatus('浏览器未输出音频，请回到本页点「试音」。也可以用 Safari 或 Chrome 重新打开。',true);
       }
     }, 850);
   } catch (error) {
@@ -102,7 +117,7 @@ async function prepareInstrument(state,player) {
   } catch (error) {
     if (session !== state || state.sounds[player.id] !== request) return;
     state.sounds[player.id] = 'failed';
-    audioStatus('舞者 '+(player.id+1)+' 的'+instruments[player.kind]+'未就绪。选中这位舞者后点「试音」重试。',true);
+    audioStatus('舞者 '+(player.id+1)+' · '+instruments[player.kind]+'。'+error.message,true);
   }
 }
 
@@ -505,7 +520,7 @@ function updateLive(landmarks, time) {
     const result = track.body.update(pose,time,isDrummer);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
-    if (state.sounds[id] !== 'ready') continue;
+    if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
     if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
     if (!isDrummer) moveArm(player,result.arm);
     for (const event of result.events) trigger(player,event.part,event.power,event.side);
@@ -691,5 +706,7 @@ document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {
     endManual();
     for (const player of players) stopPlayer(player);
+  } else if (sound.context && sound.context.state !== 'running') {
+    audioStatus(interrupted,true);
   }
 });

@@ -27,6 +27,46 @@ const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const rateFor = (note, root) => Math.pow(2, (note - root) / 12);
 const pitchFor = (kind, tone) => tone - ({cello:12, bass:24}[kind] ?? 0);
 
+// The published HTML includes the same recorded attacks and sustain lengths.
+// Decode them synchronously into Web Audio, with no network or media decoder.
+function unpack(context, bank, key) {
+  const [rate, length, encoded] = bank.samples[key];
+  const bytes = atob(encoded);
+  if (bytes.length !== Math.ceil(length/2)) throw new Error('音色数据不完整，请刷新网页。');
+  const buffer = context.createBuffer(1,length,rate);
+  const samples = buffer.getChannelData(0);
+  let value = 0, index = 0;
+  for (let i=0; i<length; i++) {
+    const byte = bytes.charCodeAt(i >> 1);
+    const code = i % 2 ? byte & 15 : byte >> 4;
+    const step = bank.steps[index];
+    let change = step >> 3;
+    if (code & 4) change += step;
+    if (code & 2) change += step >> 1;
+    if (code & 1) change += step >> 2;
+    value = clamp(value + (code & 8 ? -change : change),-32768,32767);
+    index = clamp(index + bank.adjust[code & 7],0,88);
+    samples[i] = value / 32768;
+  }
+  return buffer;
+}
+
+// Only for the repository's fixed 44-byte header, mono PCM16 WAV files.
+function readRecording(context,data) {
+  const view = new DataView(data);
+  if (data.byteLength <= 44 || data.byteLength % 2 || view.getUint32(0) !== 0x52494646 ||
+      view.getUint32(8) !== 0x57415645 || view.getUint16(20,true) !== 1 ||
+      view.getUint16(22,true) !== 1 || view.getUint32(24,true) !== 32000 ||
+      view.getUint16(34,true) !== 16 || view.getUint32(36) !== 0x64617461 ||
+      view.getUint32(40,true) !== data.byteLength-44) {
+    throw new Error('音色文件不完整，请重新加载。');
+  }
+  const buffer = context.createBuffer(1,(data.byteLength-44)/2,32000);
+  const samples = buffer.getChannelData(0);
+  for (let i=0; i<samples.length; i++) samples[i] = view.getInt16(44+i*2,true)/32768;
+  return buffer;
+}
+
 function shortRoom(context) {
   const impulse = context.createBuffer(2, Math.round(context.sampleRate * 1.15), context.sampleRate);
   for (let side = 0; side < 2; side++) {
@@ -41,7 +81,9 @@ function shortRoom(context) {
 }
 
 export class Orchestra {
-  constructor() {
+  constructor(bank = null) {
+    this.bank = bank;
+    this.compact = new Set();
     this.buffers = new Map();
     this.voices = new Set();
     this.leads = new Map();
@@ -52,24 +94,34 @@ export class Orchestra {
 
   async start(kinds) {
     if (!this.context || this.context.state === 'closed') this.setup();
-    // A user gesture must resume audio immediately, before awaiting network or decoding.
-    const resumed = this.context.state === 'running' ? Promise.resolve() : this.context.resume();
+    // Call resume within the tap, even if iOS interrupted a previously active context.
+    await Promise.all([this.activate(),this.load(kinds)]);
+  }
+
+  async activate() {
+    const ctx = this.context;
+    if (ctx.state === 'running') return;
     let timer;
     try {
       await Promise.race([
-        Promise.all([resumed, this.load(kinds)]),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('音色还在加载，请稍后再点「试音」。')), 45000);
-        }),
+        ctx.resume(),
+        new Promise(resolve => { timer = setTimeout(resolve,3000); }),
       ]);
-      if (this.context.state !== 'running') throw new Error('音频已暂停，请点击「试音」恢复。');
+    } catch {
+      throw new Error('浏览器未允许播放，请回到本页再点「试音」。');
     } finally {
       clearTimeout(timer);
     }
+    if (ctx.state !== 'running') throw new Error('音频已暂停，请回到本页再点「试音」恢复。');
   }
 
   setup() {
-    const ctx = this.context = new AudioContext({ latencyHint: 'interactive' });
+    const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Context) throw new Error('浏览器缺少音频功能，请用新版 Safari 或 Chrome 打开。');
+    const ctx = this.context = new Context({ latencyHint: 'interactive' });
+    ctx.onstatechange = () => {
+      if (ctx === this.context) this.onState?.(ctx.state);
+    };
     this.bus = ctx.createGain();
     this.level = ctx.createGain();
     this.level.gain.value = this.volume;
@@ -99,20 +151,25 @@ export class Orchestra {
 
   load(kinds = Object.keys(roots)) {
     return Promise.all([...new Set(kinds)].flatMap(kind =>
-      roots[kind].map((_, i) => this.loadSample(kind + i))));
+      roots[kind].map((_, i) => {
+        const key = kind + i;
+        if (this.buffers.has(key)) return;
+        if (!this.bank?.samples[key]) return this.loadSample(key);
+        this.buffers.set(key,unpack(this.context,this.bank,key));
+        this.compact.add(key);
+      })));
   }
 
   loadSample(key) {
-    if (this.buffers.has(key)) return;
     if (this.loading.has(key)) return this.loading.get(key);
     const fetchSample = async () => {
       const control = new AbortController();
-      const timer = setTimeout(() => control.abort(), 40000);
+      const timer = setTimeout(() => control.abort(), 12000);
       try {
         const response = await fetch('./sounds/' + key + '.wav', {signal:control.signal});
         if (!response.ok) throw new Error();
         const data = await response.arrayBuffer();
-        this.buffers.set(key, await this.context.decodeAudioData(data));
+        this.buffers.set(key,readRecording(this.context,data));
       } catch {
         throw new Error('音色未能加载，请点「试音」重试。');
       } finally {
@@ -156,7 +213,8 @@ export class Orchestra {
     const pitches = roots[kind];
     const index = pitches.reduce((best, p, i) =>
       Math.abs(p - pitch) < Math.abs(pitches[best] - pitch) ? i : best, 0);
-    const buffer = this.buffers.get(kind + index);
+    const key = kind + index;
+    const buffer = this.buffers.get(key);
     if (!buffer) return;
     const now = ctx.currentTime;
     const source = ctx.createBufferSource();
@@ -173,8 +231,8 @@ export class Orchestra {
     const filter = ctx.createBiquadFilter();
     filter.frequency.value = 2000 + 9200 * velocity;
     filter.Q.value = .22;
-    const position = ctx.createStereoPanner();
-    position.pan.value = clamp(pan, -.65, .65);
+    const position = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
+    if (position.pan) position.pan.value = clamp(pan, -.65, .65);
     gain.gain.value = 0;
     gain.gain.setTargetAtTime(velocity, now, bowed ? .036 : .002);
     source.connect(filter).connect(gain).connect(position).connect(this.bus);
@@ -186,6 +244,9 @@ export class Orchestra {
     };
     this.voices.add(voice);
     source.start(now);
+    // Upgrade only after playback begins. A failed download leaves the local
+    // buffer intact and never retries on every frame of a sustained gesture.
+    if (this.compact.delete(key)) this.loadSample(key).catch(() => {});
     return voice;
   }
 
