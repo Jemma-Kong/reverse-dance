@@ -1,0 +1,93 @@
+{
+  "domain": "synthetic only",
+  "22_to_50_fps": {
+    "sequence_counts": {
+      "training_per_band": 84,
+      "validation": 24,
+      "test": 36
+    },
+    "match_tolerance_ms": 105,
+    "threshold_baseline": {
+      "feature": "braking",
+      "threshold": 1.1077981651376145,
+      "matches": 149,
+      "false_triggers": 146,
+      "misses": 41,
+      "event_f1": 0.6144,
+      "median_offset_ms": 35.9,
+      "p90_absolute_offset_ms": 60.2
+    },
+    "mixed_causal_logistic": {
+      "matches": 175,
+      "false_triggers": 17,
+      "misses": 15,
+      "event_f1": 0.9162,
+      "median_offset_ms": 20.5,
+      "p90_absolute_offset_ms": 45.1
+    }
+  },
+  "5_to_15_fps": {
+    "sequence_counts": {
+      "training_per_band": 84,
+      "validation": 24,
+      "test": 36
+    },
+    "match_tolerance_ms": 225,
+    "threshold_baseline": {
+      "feature": "return_speed",
+      "threshold": 0.7486238532110091,
+      "matches": 151,
+      "false_triggers": 73,
+      "misses": 46,
+      "event_f1": 0.7173,
+      "median_offset_ms": 11.0,
+      "p90_absolute_offset_ms": 84.6
+    },
+    "mixed_causal_logistic": {
+      "matches": 162,
+      "false_triggers": 17,
+      "misses": 35,
+      "event_f1": 0.8617,
+      "median_offset_ms": 43.3,
+      "p90_absolute_offset_ms": 104.6
+    },
+    "shared_105_ms": {
+      "threshold_baseline": {
+        "matches": 148,
+        "false_triggers": 76,
+        "misses": 49,
+        "event_f1": 0.7031,
+        "median_offset_ms": 10.5,
+        "p90_absolute_offset_ms": 80.7
+      },
+      "mixed_causal_logistic": {
+        "matches": 146,
+        "false_triggers": 33,
+        "misses": 51,
+        "event_f1": 0.7766,
+        "median_offset_ms": 40.1,
+        "p90_absolute_offset_ms": 87.4
+      }
+    }
+  },
+  "approximately_150_ms_per_frame": {
+    "test_sequences": 20,
+    "mean_frame_interval_target_ms": 150,
+    "match_105_ms": {
+      "matches": 79,
+      "false_triggers": 25,
+      "misses": 36,
+      "event_f1": 0.7215,
+      "median_offset_ms": 39.1,
+      "p90_absolute_offset_ms": 92.5
+    },
+    "match_225_ms": {
+      "matches": 94,
+      "false_triggers": 10,
+      "misses": 21,
+      "event_f1": 0.8584,
+      "median_offset_ms": 47.8,
+      "p90_absolute_offset_ms": 121.8
+    }
+  }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>反向跳舞 · 实时身体乐队</title>
+  <link rel="stylesheet" href="./stage.css?v=2">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">
+        <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <h1>反向跳舞</h1>
+        <span>REVERSE DANCE</span>
+      </div>
+      <div class="volume">
+        <button id="testSound" title="播放当前乐器的一个试音">试音</button>
+        <span id="meter" role="meter" aria-label="音频输出电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="signal"></i></span>
+        <button id="mute" class="bare" title="静音" aria-label="静音">
+          <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8q4 4 0 8m3-11q7 7 0 14"/></svg>
+        </button>
+        <input type="range" id="volume" aria-label="总音量" min="0" max="100" value="64">
+        <output id="level">64%</output>
+      </div>
+    </header>
+    <div class="desk">
+      <section class="performance">
+        <div class="stage" id="surface">
+          <video id="cameraFeed" playsinline muted hidden></video>
+          <canvas id="strings" aria-label="实时琴弦，按住并上下滑动演奏"></canvas>
+          <div class="stageTop">
+            <div class="live"><i></i><span id="mode">自由试奏</span></div>
+            <span id="stats"></span>
+          </div>
+          <div id="intro">
+            <h2>用身体，弹出第一声</h2>
+            <p>按住琴弦上下滑动，或用 A S D F G 试奏</p>
+          </div>
+          <div class="pitch" id="pitchKeys" aria-hidden="true"></div>
+          <div class="stageBottom"><span id="tip">轻触琴弦试音</span><span id="part"></span></div>
+        </div>
+        <div class="bar">
+          <div>
+            <button class="transport" id="back" aria-label="前一小节" title="前一小节（←）">‹</button>
+            <div class="harmony"><b id="chord">C</b><span id="measure">第 1 小节</span></div>
+            <button class="transport" id="next" aria-label="后一小节" title="后一小节（→）">›</button>
+          </div>
+          <div class="barActions">
+            <button id="rebind" class="quiet" title="按当前站位重新分配乐器" hidden>按站位重排</button>
+            <button id="camera" class="primary">
+              <svg viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="M16 10l6-3v10l-6-3"/></svg>
+              <span id="cameraLabel">开启摄像头</span>
+            </button>
+          </div>
+        </div>
+        <p id="message" role="status">点「试音」检查声音。摄像头默认单人，入镜后抬手到肩膀高度即可发声。</p>
+        <p id="audioStatus" role="status" hidden></p>
+      </section>
+      <aside>
+        <div class="sectionTitle">
+          <h2>乐队</h2>
+          <select id="count" aria-label="演奏人数">
+            <option value="1" selected>单人</option><option value="2">双人</option>
+            <option value="3">3 人</option><option value="4">4 人</option>
+            <option value="5">5 人</option><option value="6">6 人</option>
+          </select>
+        </div>
+        <div id="players"></div>
+        <div class="sectionTitle partsTitle">
+          <h2>身体声部</h2><span id="current">舞者 1</span>
+        </div>
+        <div id="parts"></div>
+        <div class="instructions">点舞者名切换试奏对象。演奏中，第一位舞者双手举过头顶，保持约一秒切换和声。</div>
+      </aside>
+    </div>
+    <footer>
+      <span>音高取自巴赫《C 大调前奏曲》BWV 846 开头四小节</span>
+      <span>音色来自 <a href="https://github.com/sgossner/VSCO-2-CE" target="_blank" rel="noopener">VSCO 2 CE</a> · 摄像头画面仅在本机处理</span>
+    </footer>
+  </main>
+  <script type="module" src="./app.mjs?v=4"></script>
+</body>
+</html>

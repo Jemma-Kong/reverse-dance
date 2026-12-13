@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "cooldownMs": 240,
+  "maxGapMs": 320,
+  "slowIntervalMs": 70,
+  "fast": {
+    "inputs": [
+      "descent",
+      "braking",
+      "excursion",
+      "above_floor",
+      "knee_speed",
+      "now_speed"
+    ],
+    "weights": [
+      -0.3644185356138531,
+      0.5003962655834944,
+      14.607589033806503,
+      -42.61977966910347,
+      5.346633858898934,
+      -0.8087339987062757
+    ],
+    "bias": -4.945425661914328,
+    "threshold": 0.44
+  },
+  "slow": {
+    "inputs": [
+      "return_speed",
+      "excursion",
+      "above_floor",
+      "previous_above_floor",
+      "knee_speed",
+      "knee_from_stance"
+    ],
+    "weights": [
+      -1.3866305552364577,
+      14.95753023860674,
+      -36.11818123514514,
+      11.197539514893105,
+      3.7741974630068893,
+      32.29446491553692
+    ],
+    "bias": -4.0332487757606845,
+    "threshold": 0.47000000000000003
+  }
+}

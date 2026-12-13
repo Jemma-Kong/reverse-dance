@@ -1,0 +1,247 @@
+import { createLandingDetector } from './landing.mjs';
+
+export const edges = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],
+  [12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+
+const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+const midpoint = (a,b) => ({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+const clip = value => Math.min(1, Math.max(0, value));
+export const visible = p => p && (p.visibility ?? 1) >= .58 &&
+  (p.presence ?? 1) >= .5 && p.y >= 0 && p.y <= 1 && p.x >= 0 && p.x <= 1;
+
+export function describe(points, aspect = 1) {
+  if (![11,12].every(i => visible(points[i]))) return null;
+  const shoulders = midpoint(points[11], points[12]);
+  const hipsVisible = visible(points[23]) && visible(points[24]);
+  // Near a laptop camera the hips may lie outside the picture. Estimate scale
+  // from shoulder span for arm/head control only, never infer a dip from it.
+  const span = Math.hypot((points[11].x-points[12].x)*aspect, points[11].y-points[12].y);
+  const hips = hipsVisible ? midpoint(points[23], points[24]) :
+    {x:shoulders.x,y:shoulders.y + span*1.35};
+  const scale = Math.hypot((hips.x - shoulders.x) * aspect, hips.y - shoulders.y);
+  if (scale < .06) return null;
+  // Switching between measured and estimated hips must not move the tracking anchor.
+  const center = {x:shoulders.x * aspect, y:shoulders.y};
+  return {points, center, scale, shoulders, hips, hipsVisible, aspect};
+}
+
+const recoveryAfter = 400;
+const missCost = .67;
+
+function matchCost(track, pose, now) {
+  const gap = now - track.seen;
+  const sizeChange = Math.min(1, Math.abs(Math.log(pose.scale/track.scale)));
+  if (gap > recoveryAfter) {
+    // Retain a missing musician's slot indefinitely. Prefer a recent track
+    // over a dormant one, then use the last position to resolve multiple returns.
+    const separation = distance(track.center, pose.center);
+    return .34 + .23*separation/(.4+separation) + .035*sizeChange;
+  }
+  const dt = Math.min(.24, gap/1000);
+  const predicted = {x:track.center.x+track.vx*dt, y:track.center.y+track.vy*dt};
+  const cost = distance(pose.center,predicted) + .065*sizeChange;
+  return cost < .24 ? cost : Infinity;
+}
+
+// Do not transfer an active voice during a crossing. Once separated, dancers
+// can return without having to line the entire group up again.
+export function assign(tracks, poses, now) {
+  if (!poses.length) return tracks.map(() => -1);
+  if (tracks.length === 1 && poses.length === 1) return [0];
+  const costs = tracks.map(track => poses.map(pose => matchCost(track,pose,now)));
+  let best = Infinity;
+  const options = [];
+  function search(row, used, picked, cost) {
+    if (cost > best + .025) return;
+    if (row === tracks.length) {
+      best = Math.min(best, cost);
+      options.push({picked, cost});
+      return;
+    }
+    for (const [i, value] of costs[row].entries()) {
+      if (value === Infinity || (used & (1 << i))) continue;
+      search(row+1, used | (1 << i), [...picked,i], cost+value);
+    }
+    search(row+1, used, [...picked,-1], cost+missCost);
+  }
+  search(0,0,[],0);
+  const winner = options.find(option => option.cost === best);
+  const matches = winner.picked.map((i,row) => options.some(option =>
+    option.cost-best < .025 && option.picked[row] !== i) ? -1 : i);
+  const missing = tracks.map((_,i)=>i).filter(i=>matches[i]<0);
+  if (missing.length>1 && tracks.length===poses.length &&
+      missing.every(i=>now-tracks[i].seen>1800)) {
+    // Lost together and still indistinguishable by cost. Reuse their last
+    // horizontal order only once separate silhouettes are visible again.
+    const free = poses.map((_,i)=>i).filter(i=>!matches.includes(i));
+    free.sort((a,b)=>poses[a].center.x-poses[b].center.x);
+    if (free.every((i,j)=>j===0 || poses[i].center.x-poses[free[j-1]].center.x>.08)) {
+      missing.sort((a,b)=>tracks[a].center.x-tracks[b].center.x);
+      missing.forEach((i,j)=>{matches[i]=free[j];});
+    }
+  }
+  return matches;
+}
+
+export function trackPose(track, pose, now) {
+  const dt = (now-track.seen)/1000;
+  if (dt > .32 || distance(track.center,pose.center) > Math.max(.12,track.scale*.65)) {
+    track.vx = track.vy = 0;
+    // Discard pre-gap motion so the first frame back cannot count as a hit or step.
+    track.body = new BodyController(pose);
+  } else if (dt > 0) {
+    track.vx = .52*track.vx + .48*(pose.center.x-track.center.x)/dt;
+    track.vy = .52*track.vy + .48*(pose.center.y-track.center.y)/dt;
+  }
+  Object.assign(track, {center:pose.center, scale:pose.scale, seen:now});
+}
+
+// Casiez et al., CHI 2012. Filter cutoff follows movement speed.
+export class OneEuro {
+  sample(value, time) {
+    const dt = (time - this.time)/1000;
+    if (!(dt > 0) || dt > .35) {
+      this.velocity = 0;
+      this.value = value;
+    } else {
+      const alpha = cutoff => 1 / (1 + 1 / (2*Math.PI*cutoff*dt));
+      const velocity = (value - this.raw) / dt;
+      this.velocity += alpha(1.3) * (velocity - this.velocity);
+      this.value += alpha(1.35 + 2.6*Math.abs(this.velocity)) * (value - this.value);
+    }
+    this.raw = value;
+    this.time = time;
+    return this.value;
+  }
+}
+
+export function createTrack(pose, time) {
+  return {
+    center: pose.center, scale: pose.scale, seen: time, vx: 0, vy: 0,
+    body: new BodyController(pose),
+  };
+}
+
+function horizontalHit(history, now, wrist, aspect, scale) {
+  if (!visible(wrist)) {
+    history.length = 0;
+    return 0;
+  }
+  const x = wrist.x * aspect;
+  const last = history.at(-1);
+  if (last && now-last.t > 310) history.length = 0;
+  history.push({t:now,x});
+  while (history.length && now-history[0].t > 440) history.shift();
+  if (history.length < 3) return 0;
+  const before = history.slice(0,-2).findLast(frame => last.t-frame.t >= 60);
+  if (!before || now <= last.t) return 0;
+  const speed = Math.abs(x-last.x)*1000 / (scale*(now-last.t));
+  const incoming = Math.abs(last.x-before.x)*1000 / (scale*(last.t-before.t));
+  return incoming > 2.25 && speed < .62 ? clip(incoming / 5) : 0;
+}
+
+export class BodyController {
+  constructor(pose) {
+    this.floorScale = pose.scale;
+    this.hipRest = pose.hips.y;
+    this.handFilter = new OneEuro();
+    this.headFilter = new OneEuro();
+    this.coreFilter = new OneEuro();
+    this.hands = [[], []];
+    this.feet = createLandingDetector();
+    this.cooldown = {};
+    this.lastFrame = -Infinity;
+    this.degree = null;
+  }
+
+  update(pose, time) {
+    const {points, shoulders, hips, aspect, scale} = pose;
+    const dt = time - this.lastFrame;
+    const events = [];
+    const emit = (part, power, cooldown, side = 0) => {
+      if (time - (this.cooldown[part] ?? -Infinity) < cooldown) return;
+      events.push({part, power, side});
+      this.cooldown[part] = time;
+    };
+    const relative = (a,b) => (a-b) / this.floorScale;
+    const feet = [0,1].map(side => {
+      const knee = points[25+side], ankle = points[27+side];
+      if (!visible(ankle) || !visible(knee)) return null;
+      return {knee:knee.y/this.floorScale, ankle:ankle.y/this.floorScale};
+    });
+    for (const contact of this.feet.update(time, feet)) {
+      emit('foot', contact.strength, 110, contact.side);
+    }
+
+    const wrists = [points[15],points[16]];
+    for (const [side,wrist] of wrists.entries()) {
+      const power = horizontalHit(this.hands[side],time,wrist,aspect,scale);
+      if (power) emit('hit', power, 320);
+    }
+    const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
+    let arm = null;
+    if (raised.length) {
+      const high = raised[0];
+      const height = this.handFilter.sample((shoulders.y - high.y) / scale, time);
+      const position = (height + .48) / .32;
+      if (height < -.58) this.degree = null;
+      else if (height > -.44 && this.degree === null) this.degree = Math.max(0, Math.min(4, Math.floor(position)));
+      if (this.degree !== null) {
+        const lastChange = time - (this.changeTime ?? -Infinity);
+        const outside = position < this.degree - .15 || position > this.degree + 1.15;
+        if (outside && lastChange >= 92) {
+          this.degree = Math.max(0, Math.min(4, Math.floor(position)));
+          this.changeTime = time;
+        }
+        const openness = clip(Math.abs(high.x-shoulders.x)*aspect/scale / 1.15);
+        arm = {
+          degree:this.degree,
+          force:clip(.18 + .67*openness + Math.abs(this.handFilter.velocity)*.055),
+          openness,
+        };
+      }
+    } else {
+      this.degree = null;
+    }
+
+    // A nod moves the nose relative to the shoulders. A dip moves the pelvis.
+    if (visible(points[0])) {
+      const chin = this.headFilter.sample((points[0].y - shoulders.y) / scale, time);
+      if (this.noseRest === undefined || dt > 340) {
+        this.noseRest = chin;
+        this.nodding = false;
+      }
+      const nod = chin - this.noseRest;
+      if (nod > .092 && !this.nodding && this.headFilter.velocity > .22) {
+        emit('head', clip(nod*5), 380);
+        this.nodding = true;
+      }
+      if (nod < .045) this.nodding = false;
+      if (!this.nodding) this.noseRest += (chin-this.noseRest)*Math.min(.12,dt/1550);
+    } else {
+      this.noseRest = undefined;
+    }
+    if (!pose.hipsVisible || !this.hadHips) {
+      this.hipRest = hips.y;
+      this.lowered = false;
+      this.coreFilter = new OneEuro();
+    }
+    this.hadHips = pose.hipsVisible;
+    const depth = this.coreFilter.sample(relative(hips.y,this.hipRest), time);
+    if (!this.lowered && depth > .19 && this.coreFilter.velocity > .2) {
+      emit('core', clip(depth*2.9), 420);
+      this.lowered = true;
+    }
+    if (depth < .075) this.lowered = false;
+    if (!this.lowered && dt < 340) this.hipRest += (hips.y-this.hipRest)*Math.min(.06, dt/2400);
+
+    const bothUp = raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
+    if (!bothUp || dt > 340) this.bothSince = undefined;
+    if (bothUp) this.bothSince ??= time;
+    const change = bothUp && time-this.bothSince > 730 && !this.didChange;
+    if (change) this.didChange = true;
+    if (!bothUp) this.didChange = false;
+    this.lastFrame = time;
+    return {arm, events, change, feetVisible:feet.some(Boolean)};
+  }
+}

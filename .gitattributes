@@ -1,0 +1,4 @@
+*.wav binary
+*.task binary
+*.wasm binary
+vendor/mediapipe/** -text

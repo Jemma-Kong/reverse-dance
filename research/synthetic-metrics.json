@@ -1,0 +1,105 @@
+{
+  "domain": "synthetic-only",
+  "training": {
+    "pseudo_subjects": 12,
+    "clips": 96,
+    "frames": 16608
+  },
+  "validation": {
+    "pseudo_subjects": 5,
+    "clips": 25,
+    "frames": 4325
+  },
+  "test": {
+    "pseudo_subjects": 6,
+    "clips": 42,
+    "frames": 7266
+  },
+  "validation_tuned_peak_delta": [
+    0.03848484848484848,
+    0.04106060606060606,
+    0.04106060606060606,
+    0.03590909090909091
+  ],
+  "peak_delta": {
+    "macro_f1": 0.5851,
+    "per_region": {
+      "arm": {
+        "precision": 0.4334,
+        "recall": 0.7967,
+        "f1": 0.5614
+      },
+      "leg": {
+        "precision": 0.5312,
+        "recall": 0.8155,
+        "f1": 0.6434
+      },
+      "torso": {
+        "precision": 0.4383,
+        "recall": 0.8448,
+        "f1": 0.5772
+      },
+      "head": {
+        "precision": 0.4186,
+        "recall": 0.8385,
+        "f1": 0.5585
+      }
+    }
+  },
+  "validation_tuned_mean_delta": [
+    0.017777777777777778,
+    0.022424242424242423,
+    0.0201010101010101,
+    0.017777777777777778
+  ],
+  "mean_delta": {
+    "macro_f1": 0.6013,
+    "per_region": {
+      "arm": {
+        "precision": 0.4439,
+        "recall": 0.8355,
+        "f1": 0.5797
+      },
+      "leg": {
+        "precision": 0.5826,
+        "recall": 0.7648,
+        "f1": 0.6614
+      },
+      "torso": {
+        "precision": 0.4597,
+        "recall": 0.8622,
+        "f1": 0.5997
+      },
+      "head": {
+        "precision": 0.4319,
+        "recall": 0.8147,
+        "f1": 0.5645
+      }
+    }
+  },
+  "temporal_logistic_regression": {
+    "macro_f1": 0.7731,
+    "per_region": {
+      "arm": {
+        "precision": 0.7287,
+        "recall": 0.7681,
+        "f1": 0.7478
+      },
+      "leg": {
+        "precision": 0.842,
+        "recall": 0.7556,
+        "f1": 0.7965
+      },
+      "torso": {
+        "precision": 0.7558,
+        "recall": 0.8453,
+        "f1": 0.7981
+      },
+      "head": {
+        "precision": 0.8041,
+        "recall": 0.7028,
+        "f1": 0.7501
+      }
+    }
+  }
+}
