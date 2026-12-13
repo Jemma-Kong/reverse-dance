@@ -1,25 +1,19 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=3';
-import { createTrack, describe, assign, trackPose } from './motion.mjs?v=3';
-import { Stage, colors } from './stage.mjs';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=5';
+import { createTrack, describe, assign, trackPose } from './motion.mjs?v=5';
+import { Stage, colors } from './stage.mjs?v=5';
+import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
 import { createVision } from './vision.mjs?v=4';
 import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
 const stage = new Stage(ui);
 const sound = new Orchestra();
-const parts = {
-  arm: ['手臂', '抬手选音，横向急停敲鼓', 'A S D F G'],
-  foot: ['脚步', '左右落脚，敲出两种鼓声', 'J K'],
-  core: ['躯干', '下沉触发低音', 'L'],
-  head: ['头部', '点头触发高音', 'H'],
-};
-const defaults = ['harp','cello','piano','marimba','bass','kit'];
-const players = defaults.map((kind, id) => ({
-  id, kind, muted:false, enabled:{arm:true,foot:true,core:true,head:true},
-  lastNote:null, activity:{}, state:'待入镜',
-}));
-const group = () => players.slice(0, Number(ui.count.value));
-const pan = id => group().length < 2 ? 0 : (id/(group().length-1) - .5)*.88;
+const bands = Array.from({length:6}, (_, i) => makeBand(i+1));
+let players = bands[0];
+const sizeButtons = ui.lineup.querySelectorAll('button');
+const pan = id => players.length < 2 ? 0 : (id/(players.length-1) - .5)*.88;
+const leader = () => players.find(player => player.kind !== 'kit');
+const drummer = () => players.find(player => player.kind === 'kit');
 const silentIcon = '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 9l6 6m0-6l-6 6"/></svg>';
 const speakerIcon = ui.mute.innerHTML;
 const originalMessage = ui.message.textContent;
@@ -45,7 +39,7 @@ function audioStatus(text, error = false) {
 function audioBlocked(player, part) {
   if (sound.volume === 0) audioStatus('总音量为零，点击顶部扬声器恢复声音。',true);
   else if (player.muted) audioStatus('舞者 '+(player.id+1)+' 已静音，请点击乐器旁的扬声器。',true);
-  else if (part && !player.enabled[part]) audioStatus(parts[part][0]+'声部已关闭，可在「身体声部」中开启。',true);
+  else if (part && !player.enabled[part]) audioStatus(partsFor(player)[part][0]+'声部已关闭，可在「身体声部」中开启。',true);
   else return false;
   return true;
 }
@@ -111,26 +105,44 @@ ui.volume.oninput = () => updateVolume(Number(ui.volume.value)/100);
 ui.mute.onclick = () => updateVolume(sound.volume === 0 ? previousVolume : 0);
 
 function changeMeasure(delta) {
+  if (!leader()) return;
   sound.setBar(sound.bar + delta);
   ui.chord.textContent = harmony[sound.bar].name;
   ui.measure.textContent = '第 '+(sound.bar+1)+' 小节';
-  for (const player of group()) stopPlayer(player);
+  for (const player of players) stopPlayer(player);
 }
 ui.back.onclick = () => changeMeasure(-1);
 ui.next.onclick = () => changeMeasure(1);
 
+function describeBand() {
+  const n = players.length;
+  const drums = drummer();
+  const lead = leader();
+  ui.bandTitle.textContent = ['单人独奏','双人合奏','三人合奏'][n-1] || n+' 人合奏';
+  ui.order.textContent = n === 1 ? '选择你的乐器' : '按画面从左到右站位';
+  ui.harmonyControls.hidden = !lead;
+  ui.instructions.textContent = (n > 1 ? '点舞者名试奏。选择「鼓点」可把鼓手换到该位置。' : '选「鼓点」可以单独练鼓。') +
+    (lead ? (n > 1 ? '舞者 '+(lead.id+1) : '')+'双手举过头顶约一秒切换和声。' : '左右手各抬一次，放下后再抬。');
+  if (n === 1) return drums ? '先放下双手，再抬至肩高。左手低鼓，右手手鼓，点头摇沙锤。' : originalMessage;
+  const role = drums ? '舞者 '+(drums.id+1)+' 负责鼓点。' : '当前没有鼓手。';
+  return role+n+' 人在同一台摄像头前入镜后自动开始。';
+}
+
 function choose(id) {
   endManual();
+  sound.silence('preview');
   previewId++;
   audioStatus('');
   selected = id;
-  ui.current.textContent = '舞者 '+(id+1);
-  for (const player of group()) {
+  const drums = players[id].kind === 'kit';
+  stage.showInstrument(drums);
+  ui.current.textContent = '舞者 '+(id+1)+' · '+(drums ? '鼓手' : instruments[players[id].kind]);
+  for (const player of players) {
     player.row.classList.toggle('selected', player.id === id);
     player.who.setAttribute('aria-pressed', String(player.id === id));
   }
   ui.parts.replaceChildren();
-  for (const [key, [name, action, shortcut]] of Object.entries(parts)) {
+  for (const [key, [name, action, shortcut]] of Object.entries(partsFor(players[id]))) {
     const row = document.createElement('div');
     row.className = 'part';
     row.dataset.part = key;
@@ -151,12 +163,15 @@ function choose(id) {
     row.append(toggle);
     ui.parts.append(row);
   }
-  if (!session) ui.tip.textContent = '舞者 '+(id+1)+' · '+instruments[players[id].kind];
+  if (!session) {
+    ui.tip.textContent = ui.current.textContent;
+    message(describeBand());
+  }
 }
 
 function renderPlayers() {
   ui.players.replaceChildren();
-  for (const player of group()) {
+  for (const player of players) {
     const row = player.row = document.createElement('div');
     row.className = 'person';
     row.style.setProperty('--tint', colors[player.id]);
@@ -170,8 +185,10 @@ function renderPlayers() {
     for (const [key,name] of Object.entries(instruments)) select.add(new Option(name,key));
     select.value = player.kind;
     select.onchange = () => {
-      stopPlayer(player);
-      player.kind = select.value;
+      if (session) return;
+      players.forEach(stopPlayer);
+      setInstrument(players,player,select.value);
+      for (const p of players) p.select.value = p.kind;
       choose(player.id);
       select.blur();
     };
@@ -193,15 +210,24 @@ function renderPlayers() {
     row.append(who,select,mute);
     ui.players.append(row);
   }
-  choose(Math.min(selected, group().length-1));
+  choose(Math.min(selected, players.length-1));
 }
-ui.count.onchange = () => {
+function changeSize(count) {
+  if (count === players.length || ui.lineup.disabled) return;
+  const stream = session?.stream;
+  if (session) shutdown(undefined,false,true);
   endManual();
   players.forEach(stopPlayer);
+  players = bands[count-1];
+  selected = 0;
+  for (const button of sizeButtons) button.setAttribute('aria-pressed', Number(button.dataset.count) === count);
+  ui.more.value = count > 3 ? String(count) : '';
+  ui.more.classList.toggle('active',count > 3);
   renderPlayers();
-  message(group().length === 1 ? originalMessage : '按画面从左到右选乐器。'+group().length+' 人全部入镜后自动开始。');
-  ui.count.blur();
-};
+  if (stream) return openCamera(stream);
+}
+for (const button of sizeButtons) button.onclick = () => changeSize(Number(button.dataset.count));
+ui.more.onchange = () => { changeSize(Number(ui.more.value)); ui.more.blur(); };
 renderPlayers();
 
 function flash(player,key,description) {
@@ -216,7 +242,7 @@ function endArm(player) {
 }
 
 function moveArm(player, gesture) {
-  if (!gesture || player.muted || !player.enabled.arm) {
+  if (!gesture || player.kind === 'kit' || player.muted || !player.enabled.arm) {
     endArm(player);
     return;
   }
@@ -231,28 +257,33 @@ function moveArm(player, gesture) {
 }
 
 function trigger(player, part, power = .75, side = 0) {
-  const key = part === 'hit' ? 'arm' : part;
-  if (player.muted || !player.enabled[key]) return;
+  const info = partsFor(player)[part];
+  if (!info || player.muted || !player.enabled[part]) return;
   sound.accent(player.id,player.kind,part,power,pan(player.id),side);
-  flash(player,key,part === 'hit' ? '急停' : parts[key][0]);
+  const label = part === 'head' ? '沙锤' : side ? '手鼓' : '低鼓';
+  flash(player,part,player.kind === 'kit' ? label : info[0]);
 }
 
 setInterval(() => {
   const now = performance.now();
-  for (const player of group()) {
+  for (const player of players) {
     const active = Object.entries(player.activity).filter(([,a]) => a.until > now);
     player.row.classList.toggle('playing', active.length>0 && !player.muted);
-    const text = player.muted ? '已静音' : active.map(([,a])=>a.text).join(' · ') || player.state;
+    const role = player.kind === 'kit' ? '鼓手 · ' : '';
+    const text = player.muted ? '已静音' : active.map(([,a])=>a.text).join(' · ') || role+player.state;
     if (player.label.textContent !== text) player.label.textContent = text;
     if (player.id === selected) {
       for (const el of ui.parts.children) {
         el.classList.toggle('active', active.some(([part]) => part === el.dataset.part));
       }
       ui.part.textContent = active.map(([,a])=>a.text).join(' · ');
+      if (!ui.drumPads.hidden) {
+        for (const pad of ui.drumPads.children) pad.classList.toggle('on',active.some(([,a])=>a.text === pad.firstChild.textContent));
+      }
     }
   }
   if (session?.bound && now-session.lastResult > 470) {
-    for (const player of group()) {
+    for (const player of players) {
       stopPlayer(player);
       player.state = '等待画面';
     }
@@ -287,7 +318,7 @@ async function playManual(gesture, key) {
   }
 }
 ui.strings.onpointerdown = event => {
-  if (session || event.button !== 0) return;
+  if (session || players[selected].kind === 'kit' || event.button !== 0) return;
   ui.strings.setPointerCapture(event.pointerId);
   playManual(stage.gesture(event),event.pointerId);
 };
@@ -300,27 +331,34 @@ ui.strings.onlostpointercapture = event => {
   if (manual?.key === event.pointerId) endManual(true);
 };
 const keys = ['KeyA','KeyS','KeyD','KeyF','KeyG'];
-const percussion = {KeyJ:'foot',KeyK:'foot',KeyH:'head',KeyL:'core',Space:'hit'};
+const drumKeys = {KeyA:['arm',0], KeyS:['arm',1], KeyJ:['foot',0], KeyK:['foot',1]};
+const bodyKeys = {KeyH:['head',0], KeyL:['core',0]};
+async function playPart(code) {
+  const player = players[selected];
+  const action = bodyKeys[code] || (player.kind === 'kit' && drumKeys[code]);
+  if (!action || session || audioBlocked(player,action[0])) return;
+  const revision = previewId;
+  try {
+    await sound.start();
+    if (!session && revision === previewId) trigger(player,action[0],.8,action[1]);
+  } catch (error) { audioStatus(error.message,true); }
+}
+for (const pad of ui.drumPads.children) pad.onclick = () => playPart(pad.dataset.code);
 window.addEventListener('keydown',async event => {
   if (event.repeat || event.metaKey || event.altKey || event.ctrlKey) return;
   if (event.code === 'Escape') {
     if (session) shutdown();
-    else { endManual(); group().forEach(stopPlayer); }
+    else { endManual(); players.forEach(stopPlayer); }
     return;
   }
   if (event.target.matches('select') || (event.code === 'Space' && event.target.matches('button'))) return;
   if (event.target.matches('input') && event.code.startsWith('Arrow')) return;
   if (session) return;
   const degree = keys.indexOf(event.code);
-  if (degree >= 0) playManual({degree,force:.76,openness:.7}, event.code);
-  else if (event.code in percussion) {
+  if (degree >= 0 && players[selected].kind !== 'kit') playManual({degree,force:.76,openness:.7}, event.code);
+  else if (event.code in bodyKeys || (players[selected].kind === 'kit' && event.code in drumKeys)) {
     event.preventDefault();
-    const player = players[selected];
-    if (audioBlocked(player, event.code === 'Space' ? 'arm' : percussion[event.code])) return;
-    try {
-      await sound.start();
-      if (!session) trigger(player,percussion[event.code],.8,Number(event.code === 'KeyK'));
-    } catch (error) { message(error.message,true); }
+    await playPart(event.code);
   } else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
     changeMeasure(event.code === 'ArrowRight' ? 1 : -1);
   }
@@ -329,7 +367,7 @@ window.addEventListener('keyup',event => { if (manual?.key === event.code) endMa
 window.addEventListener('blur',()=>endManual());
 
 function resetBinding() {
-  for (const player of group()) {
+  for (const player of players) {
     stopPlayer(player);
     player.state = '等待入镜';
   }
@@ -337,11 +375,11 @@ function resetBinding() {
   session.tracks = [];
   ui.mode.textContent = '等待入镜';
   ui.tip.textContent = '请让双肩和手腕入镜';
-  message(group().length === 1 ? '入镜后抬手到肩膀高度即可演奏。' : '首次入镜时，按画面从左到右分配乐器。');
+  message(players.length === 1 ? (drummer() ? '先放下双手，再轮流抬至肩高。' : '入镜后抬手到肩膀高度即可演奏。') : '首次入镜时，按画面从左到右分配乐器。');
 }
 ui.rebind.onclick = resetBinding;
 
-function shutdown(reason = originalMessage, error = false) {
+function shutdown(reason, error = false, keepStream = false) {
   const old = session;
   session = undefined;
   old?.vision?.close();
@@ -349,9 +387,11 @@ function shutdown(reason = originalMessage, error = false) {
     if (ui.cameraFeed.cancelVideoFrameCallback) ui.cameraFeed.cancelVideoFrameCallback(old.frameId);
     else cancelAnimationFrame(old.frameId);
   }
-  old?.stream?.getTracks().forEach(track => track.stop());
-  ui.cameraFeed.srcObject = null;
-  for (const player of group()) {
+  if (!keepStream) {
+    old?.stream?.getTracks().forEach(track => track.stop());
+    ui.cameraFeed.srcObject = null;
+  }
+  for (const player of players) {
     stopPlayer(player);
     player.state = '待入镜';
     player.select.disabled = false;
@@ -359,18 +399,18 @@ function shutdown(reason = originalMessage, error = false) {
   ui.cameraLabel.textContent = '开启摄像头';
   ui.camera.classList.remove('stop');
   ui.rebind.hidden = true;
-  ui.count.disabled = false;
+  ui.lineup.disabled = false;
   ui.stats.textContent = '';
   ui.mode.textContent = '自由试奏';
-  ui.tip.textContent = '舞者 '+(selected+1)+' · '+instruments[players[selected].kind];
+  ui.tip.textContent = ui.current.textContent;
   stage.showCamera(false);
-  message(reason,error);
+  message(reason ?? describeBand(),error);
 }
 
 function updateLive(landmarks, time) {
   const video = ui.cameraFeed;
   const poses = landmarks.map(p => describe(p,video.videoWidth/video.videoHeight)).filter(Boolean);
-  const band = group();
+  const band = players;
   const names = band.map(p=>instruments[p.kind]);
   const sorted = [...poses].sort((a,b) => b.center.x - a.center.x);
   const state = session;
@@ -388,7 +428,7 @@ function updateLive(landmarks, time) {
     for (const [i,p] of band.entries()) p.state = sorted[i] ? '已入镜' : '等待入镜';
     if (poses.length !== band.length) {
       ui.tip.textContent = band.length === 1 ? '请正对镜头，露出双肩和手腕' :
-        '还需 '+(band.length-poses.length)+' 人入镜，单人试奏可结束后将人数设为 1';
+        '还需 '+(band.length-poses.length)+' 人入镜，也可以直接切换顶部人数';
       return;
     }
     if (sorted.some((p,i) => i>0 && sorted[i-1].center.x-p.center.x < .055)) {
@@ -398,7 +438,9 @@ function updateLive(landmarks, time) {
     state.tracks = sorted.map(pose => createTrack(pose,time));
     state.bound = true;
     ui.mode.textContent = '现场演奏';
-    message('抬手选音，放下收音。离开后回到画面即可继续，按 Esc 结束。');
+    const drums = drummer();
+    message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
+      '抬手选音，放下收音。离开后回到画面即可继续，按 Esc 结束。');
   }
   const matches = assign(state.tracks,poses,time);
   let missingFeet = false;
@@ -417,16 +459,18 @@ function updateLive(landmarks, time) {
     const pose = poses[index];
     track.paused = false;
     trackPose(track,pose,time);
-    const result = track.body.update(pose,time);
-    if (!result.feetVisible && player.enabled.foot) missingFeet = true;
+    const isDrummer = player.kind === 'kit';
+    const result = track.body.update(pose,time,isDrummer);
+    if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
-    if (id === 0 && result.change && player.enabled.arm && !player.muted) changeMeasure(1);
-    moveArm(player,result.arm);
+    if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
+    if (!isDrummer) moveArm(player,result.arm);
     for (const event of result.events) trigger(player,event.part,event.power,event.side);
   }
   const lost = state.tracks.some(track=>track.paused);
   ui.tip.textContent = lost ? (band.length === 1 ? '回到镜头前即可继续' : '暂时失去跟踪的舞者入镜后会自动恢复') :
-    missingFeet ? '脚踝未入镜，后退一步可使用脚步声部' : '举起双手约一秒切换和声';
+    missingFeet ? '鼓手可抬手演奏，脚踝入镜后也可踏步' :
+    leader() ? '舞者 '+(leader().id+1)+' 举起双手约一秒切换和声' : '左手低鼓，右手手鼓，点头摇沙锤';
   stage.drawPoses(poses, poses.map((_,i)=>matches.indexOf(i)),names);
 }
 
@@ -462,28 +506,29 @@ function capture(state) {
   schedule();
 }
 
-async function openCamera() {
+async function openCamera(existingStream) {
   endManual();
+  sound.silence('preview');
   previewId++;
   audioStatus('');
-  const state = session = {};
-  group().forEach(player => { stopPlayer(player); player.select.disabled = true; });
-  ui.count.disabled = true;
+  const state = session = {stream:existingStream};
+  players.forEach(player => { stopPlayer(player); player.select.disabled = true; });
+  ui.lineup.disabled = true;
   ui.cameraLabel.textContent = '取消启动';
   ui.camera.classList.add('stop');
   ui.mode.textContent = '启动中';
-  message('正在准备摄像头、姿态模型和音色，首次加载约需下载 20 MB…');
+  message(existingStream ? '正在切换至'+ui.bandTitle.textContent+'…' : '正在准备摄像头、姿态模型和音色，首次加载约需下载 20 MB…');
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('请用 Chrome、Edge 或 Safari 打开 HTTPS 演奏页，允许摄像头访问。');
     await Promise.all([
       sound.start(),
-      createVision(group().length).then(vision => {
+      createVision(players.length).then(vision => {
         if (session !== state) vision.close();
         else state.vision = vision;
       }),
-      navigator.mediaDevices.getUserMedia({
+      (existingStream ? Promise.resolve(existingStream) : navigator.mediaDevices.getUserMedia({
         video:{width:{ideal:960},height:{ideal:540},facingMode:'user'},audio:false,
-      }).then(stream => {
+      })).then(stream => {
         if (session !== state) {
           stream.getTracks().forEach(track => track.stop());
           return;
@@ -492,14 +537,15 @@ async function openCamera() {
         stream.getVideoTracks()[0].onended = () => {
           if (session === state) shutdown('摄像头连接已断开。',true);
         };
-        ui.cameraFeed.srcObject = stream;
+        if (ui.cameraFeed.srcObject !== stream) ui.cameraFeed.srcObject = stream;
         return ui.cameraFeed.play();
       }),
     ]);
     if (session !== state) return;
     stage.showCamera(true);
+    ui.lineup.disabled = false;
     ui.cameraLabel.textContent = '结束演奏';
-    ui.rebind.hidden = group().length === 1;
+    ui.rebind.hidden = players.length === 1;
     resetBinding();
     capture(state);
   } catch (error) {
@@ -517,6 +563,6 @@ window.addEventListener('pagehide',()=>shutdown());
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {
     endManual();
-    for (const player of group()) stopPlayer(player);
+    for (const player of players) stopPlayer(player);
   }
 });

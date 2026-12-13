@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>反向跳舞 · 实时身体乐队</title>
-  <link rel="stylesheet" href="./stage.css?v=2">
+  <link rel="stylesheet" href="./stage.css?v=5">
   <link rel="icon" href="data:,">
 </head>
 <body>
@@ -15,6 +15,15 @@
         <h1>反向跳舞</h1>
         <span>REVERSE DANCE</span>
       </div>
+      <fieldset class="lineup" id="lineup" aria-label="演奏人数">
+        <button type="button" data-count="1" aria-pressed="true">单人</button>
+        <button type="button" data-count="2" aria-pressed="false">双人</button>
+        <button type="button" data-count="3" aria-pressed="false">三人</button>
+        <select id="more" aria-label="四至六人合奏">
+          <option value="" disabled selected>4–6 人</option>
+          <option value="4">4 人</option><option value="5">5 人</option><option value="6">6 人</option>
+        </select>
+      </fieldset>
       <div class="volume">
         <button id="testSound" title="播放当前乐器的一个试音">试音</button>
         <span id="meter" role="meter" aria-label="音频输出电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="signal"></i></span>
@@ -35,14 +44,19 @@
             <span id="stats"></span>
           </div>
           <div id="intro">
-            <h2>用身体，弹出第一声</h2>
-            <p>按住琴弦上下滑动，或用 A S D F G 试奏</p>
+            <h2 id="introTitle">用身体，弹出第一声</h2>
+            <p id="introText">按住琴弦上下滑动，或用 A S D F G 试奏</p>
+          </div>
+          <div id="drumPads" hidden>
+            <button type="button" data-code="KeyA">低鼓<kbd>A</kbd></button>
+            <button type="button" data-code="KeyS">手鼓<kbd>S</kbd></button>
+            <button type="button" data-code="KeyH">沙锤<kbd>H</kbd></button>
           </div>
           <div class="pitch" id="pitchKeys" aria-hidden="true"></div>
           <div class="stageBottom"><span id="tip">轻触琴弦试音</span><span id="part"></span></div>
         </div>
         <div class="bar">
-          <div>
+          <div id="harmonyControls">
             <button class="transport" id="back" aria-label="前一小节" title="前一小节（←）">‹</button>
             <div class="harmony"><b id="chord">C</b><span id="measure">第 1 小节</span></div>
             <button class="transport" id="next" aria-label="后一小节" title="后一小节（→）">›</button>
@@ -55,24 +69,20 @@
             </button>
           </div>
         </div>
-        <p id="message" role="status">点「试音」检查声音。摄像头默认单人，入镜后抬手到肩膀高度即可发声。</p>
+        <p id="message" role="status">点「试音」检查声音。单人模式下，入镜后抬手到肩膀高度即可发声。</p>
         <p id="audioStatus" role="status" hidden></p>
       </section>
       <aside>
         <div class="sectionTitle">
-          <h2>乐队</h2>
-          <select id="count" aria-label="演奏人数">
-            <option value="1" selected>单人</option><option value="2">双人</option>
-            <option value="3">3 人</option><option value="4">4 人</option>
-            <option value="5">5 人</option><option value="6">6 人</option>
-          </select>
+          <h2 id="bandTitle">单人独奏</h2>
+          <span id="order">选择你的乐器</span>
         </div>
         <div id="players"></div>
         <div class="sectionTitle partsTitle">
           <h2>身体声部</h2><span id="current">舞者 1</span>
         </div>
         <div id="parts"></div>
-        <div class="instructions">点舞者名切换试奏对象。演奏中，第一位舞者双手举过头顶，保持约一秒切换和声。</div>
+        <div class="instructions" id="instructions"></div>
       </aside>
     </div>
     <footer>
@@ -80,6 +90,6 @@
       <span>音色来自 <a href="https://github.com/sgossner/VSCO-2-CE" target="_blank" rel="noopener">VSCO 2 CE</a> · 摄像头画面仅在本机处理</span>
     </footer>
   </main>
-  <script type="module" src="./app.mjs?v=4"></script>
+  <script type="module" src="./app.mjs?v=5"></script>
 </body>
 </html>

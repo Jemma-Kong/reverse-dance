@@ -1,4 +1,4 @@
-import { edges, visible } from './motion.mjs';
+import { edges, visible } from './motion.mjs?v=5';
 
 export const colors = ['#ffcb89','#bbabff','#8be6e2','#ffa69c','#9ae4bc','#d7d5ff'];
 const palette = ['#84ded5','#9ed1ff','#bca7ff','#f0abcc','#ffcd8e'];
@@ -47,6 +47,7 @@ export class Stage {
 
   showCamera(enabled) {
     this.camera = enabled;
+    this.showInstrument(this.drums);
     this.ui.surface.classList.toggle('camera', enabled);
     this.ui.cameraFeed.hidden = !enabled;
     this.ui.intro.hidden = this.ui.pitchKeys.hidden = enabled;
@@ -54,6 +55,15 @@ export class Stage {
     this.ui.strings.style.touchAction = enabled ? 'auto' : 'none';
     this.ctx.clearRect(0,0,this.width,this.height);
     this.needsDraw = true;
+  }
+
+  showInstrument(drums) {
+    this.drums = drums;
+    const showPads = drums && !this.camera;
+    this.ui.surface.classList.toggle('drums', showPads);
+    this.ui.drumPads.hidden = !showPads;
+    this.ui.introTitle.textContent = drums ? '用身体，带动节奏' : '用身体，弹出第一声';
+    this.ui.introText.textContent = drums ? '点下方试音，或左右手轮流抬到肩高' : '按住琴弦上下滑动，或用 A S D F G 试奏';
   }
 
   highlight(id, degree) {

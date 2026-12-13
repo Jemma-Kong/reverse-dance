@@ -87,7 +87,7 @@ export function trackPose(track, pose, now) {
   const dt = (now-track.seen)/1000;
   if (dt > .32 || distance(track.center,pose.center) > Math.max(.12,track.scale*.65)) {
     track.vx = track.vy = 0;
-    // Discard pre-gap motion so the first frame back cannot count as a hit or step.
+    // Discard pre-gap motion so the first frame back cannot count as a lift or step.
     track.body = new BodyController(pose);
   } else if (dt > 0) {
     track.vx = .52*track.vx + .48*(pose.center.x-track.center.x)/dt;
@@ -122,24 +122,6 @@ export function createTrack(pose, time) {
   };
 }
 
-function horizontalHit(history, now, wrist, aspect, scale) {
-  if (!visible(wrist)) {
-    history.length = 0;
-    return 0;
-  }
-  const x = wrist.x * aspect;
-  const last = history.at(-1);
-  if (last && now-last.t > 310) history.length = 0;
-  history.push({t:now,x});
-  while (history.length && now-history[0].t > 440) history.shift();
-  if (history.length < 3) return 0;
-  const before = history.slice(0,-2).findLast(frame => last.t-frame.t >= 60);
-  if (!before || now <= last.t) return 0;
-  const speed = Math.abs(x-last.x)*1000 / (scale*(now-last.t));
-  const incoming = Math.abs(last.x-before.x)*1000 / (scale*(last.t-before.t));
-  return incoming > 2.25 && speed < .62 ? clip(incoming / 5) : 0;
-}
-
 export class BodyController {
   constructor(pose) {
     this.floorScale = pose.scale;
@@ -147,14 +129,14 @@ export class BodyController {
     this.handFilter = new OneEuro();
     this.headFilter = new OneEuro();
     this.coreFilter = new OneEuro();
-    this.hands = [[], []];
+    this.readyAt = [null, null];
     this.feet = createLandingDetector();
     this.cooldown = {};
     this.lastFrame = -Infinity;
     this.degree = null;
   }
 
-  update(pose, time) {
+  update(pose, time, drummer = false) {
     const {points, shoulders, hips, aspect, scale} = pose;
     const dt = time - this.lastFrame;
     const events = [];
@@ -164,23 +146,33 @@ export class BodyController {
       this.cooldown[part] = time;
     };
     const relative = (a,b) => (a-b) / this.floorScale;
-    const feet = [0,1].map(side => {
+    const feet = drummer ? [0,1].map(side => {
       const knee = points[25+side], ankle = points[27+side];
       if (!visible(ankle) || !visible(knee)) return null;
       return {knee:knee.y/this.floorScale, ankle:ankle.y/this.floorScale};
-    });
-    for (const contact of this.feet.update(time, feet)) {
+    }) : [];
+    for (const contact of drummer ? this.feet.update(time, feet) : []) {
       emit('foot', contact.strength, 110, contact.side);
     }
 
     const wrists = [points[15],points[16]];
-    for (const [side,wrist] of wrists.entries()) {
-      const power = horizontalHit(this.hands[side],time,wrist,aspect,scale);
-      if (power) emit('hit', power, 320);
-    }
     const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
     let arm = null;
-    if (raised.length) {
+    if (drummer) {
+      // Each hand must first be seen below the shoulder. Holding it high,
+      // moving sideways or reappearing above the threshold cannot retrigger it.
+      for (const [side, wrist] of wrists.entries()) {
+        if (dt > 320 || !visible(wrist)) this.readyAt[side] = null;
+        if (!visible(wrist)) continue;
+        const height = (shoulders.y - wrist.y) / scale;
+        if (height <= -.32) this.readyAt[side] = time;
+        if (height >= 0 && this.readyAt[side] !== null) {
+          const elapsed = Math.max(1, time - this.readyAt[side]);
+          events.push({part:'arm', power:clip(.25 + 85 / elapsed), side});
+          this.readyAt[side] = null;
+        }
+      }
+    } else if (raised.length) {
       const high = raised[0];
       const height = this.handFilter.sample((shoulders.y - high.y) / scale, time);
       const position = (height + .48) / .32;
@@ -235,7 +227,7 @@ export class BodyController {
     if (depth < .075) this.lowered = false;
     if (!this.lowered && dt < 340) this.hipRest += (hips.y-this.hipRest)*Math.min(.06, dt/2400);
 
-    const bothUp = raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
+    const bothUp = !drummer && raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
     if (!bothUp || dt > 340) this.bothSince = undefined;
     if (bothUp) this.bothSince ??= time;
     const change = bothUp && time-this.bothSince > 730 && !this.didChange;

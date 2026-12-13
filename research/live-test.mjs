@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { describe, createTrack, trackPose, assign, BodyController, OneEuro } from '../motion.mjs';
 import { correct, propagate } from '../flow.mjs';
+import { makeBand, setInstrument, partsFor } from '../ensemble.mjs';
+import { Orchestra } from '../audio.mjs';
 
 function person(x, {arm = 0, body = 0, head = 0, offset = 0, both = false} = {}) {
   const points = Array.from({length:33}, () => ({x,y:.5,visibility:0}));
@@ -56,7 +58,6 @@ const body=new BodyController(person(.5));
 let changes=0;
 let heads=0;
 let dips=0;
-let hits=0;
 let extra=0;
 for (let i=0; i<180; i++) {
   const pose=person(.5,{
@@ -72,11 +73,66 @@ for (let i=0; i<180; i++) {
   for (const event of result.events) {
     if (event.part==='head') heads++;
     else if (event.part==='core') dips++;
-    else if (event.part==='hit') hits++;
     else extra++;
   }
 }
-assert.deepEqual({changes,heads,dips,hits,extra},{changes:1,heads:1,dips:1,hits:1,extra:0});
+assert.deepEqual({changes,heads,dips,extra},{changes:1,heads:1,dips:1,extra:0});
+
+// A lateral stop never adds percussion, including when the selected player is a drummer.
+for (const drums of [false,true]) {
+  const controller = new BodyController(person(.5));
+  const events = [0,0,.045,.11,.11,.11].flatMap((offset,i) =>
+    controller.update(person(.5,{offset}),40*i,drums).events);
+  assert.deepEqual(events,[]);
+}
+
+const kit = new BodyController(person(.5));
+const beat = (time,left,right,hideLeft=false) => {
+  const p = person(.5);
+  p.points[15].y = left;
+  p.points[16].y = right;
+  if (hideLeft) p.points[15].visibility = 0;
+  const result = kit.update(p,time,true);
+  assert.equal(result.arm,null);
+  assert.equal(result.change,false);
+  return result.events.map(e=>[e.part,e.side]);
+};
+assert.deepEqual(beat(0,.1,.1),[]); // enters with both hands high
+assert.deepEqual(beat(40,.52,.52),[]);
+assert.deepEqual(beat(120,.31,.52),[['arm',0]]);
+assert.deepEqual(beat(160,.3,.29),[['arm',1]]);
+for(let t=200;t<=1240;t+=40) assert.deepEqual(beat(t,.1,.1),[]);
+assert.deepEqual(beat(1280,.5,.5),[]);
+assert.deepEqual(beat(1320,.45,.5,true),[]);
+assert.deepEqual(beat(1400,.1,.5),[]);
+assert.deepEqual(beat(1800,.5,.1),[]);
+assert.deepEqual(beat(1880,.3,.1),[['arm',0]]);
+
+assert.deepEqual(makeBand(1).map(p=>p.kind),['harp']);
+assert.deepEqual(makeBand(2).map(p=>p.kind),['harp','kit']);
+assert.deepEqual(makeBand(3).map(p=>p.kind),['harp','cello','kit']);
+for(let n=1;n<=6;n++) {
+  const band=makeBand(n);
+  const calls=[];
+  const audio=Object.create(Orchestra.prototype);
+  Object.assign(audio,{bar:0,note:(...args)=>calls.push(args)});
+  for(const player of band) {
+    for (const part of ['arm','foot','head','core','hit']) {
+      audio.accent(player.id,player.kind,part,.75,0,1);
+    }
+    const notes=calls.filter(c=>c[0]===player.id);
+    assert.equal(notes.length,player.kind==='kit'?4:2);
+    assert(notes.every(c=>c[1]===player.kind));
+    assert.equal('foot' in partsFor(player),player.kind==='kit');
+  }
+  for(const player of band) {
+    setInstrument(band,player,'kit');
+    assert.deepEqual(band.filter(p=>p.kind==='kit'),[player]);
+  }
+  setInstrument(band,band.at(-1),'piano');
+  assert(!band.some(p=>p.kind==='kit'));
+}
+console.log('1–6 players, single drummer, hand resets and instrument routing passed.');
 
 // Laptop framing often clips the hips. A raised wrist should still sound
 // without synthesizing torso or foot events from missing keypoints.

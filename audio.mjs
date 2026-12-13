@@ -10,7 +10,7 @@ export const harmony = [
 
 export const instruments = {
   harp: '竖琴', cello: '大提琴', piano: '立式钢琴',
-  marimba: '马林巴', bass: '低音提琴', kit: '手鼓组',
+  marimba: '马林巴', bass: '低音提琴', kit: '鼓点',
 };
 
 // Recorded roots measured from the samples. Octave naming differs by source.
@@ -25,6 +25,7 @@ const roots = {
 
 const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const rateFor = (note, root) => Math.pow(2, (note - root) / 12);
+const pitchFor = (kind, tone) => tone - ({cello:12, bass:24}[kind] ?? 0);
 
 function shortRoom(context) {
   const impulse = context.createBuffer(2, Math.round(context.sampleRate * 1.15), context.sampleRate);
@@ -182,6 +183,7 @@ export class Orchestra {
 
   // A held gesture is a single voice. New camera frames modulate it without retriggering.
   arm(id, kind, gesture, pan = 0) {
+    if (kind === 'kit') return;
     const previous = this.leads.get(id);
     if (!gesture) {
       // A click can end in the same render quantum as its attack, especially on first use.
@@ -190,10 +192,7 @@ export class Orchestra {
     }
     const { degree, force, openness } = gesture;
     const tones = harmony[this.bar].tones;
-    let pitch = tones[degree];
-    if (kind === 'cello') pitch -= 12;
-    if (kind === 'bass') pitch -= 24;
-    if (kind === 'kit') pitch = [0, 1, 1, 2, 2][degree];
+    const pitch = pitchFor(kind, tones[degree]);
     const volume = (.24 + .42 * force) * (kind === 'cello' ? .65 : 1);
     if (previous && previous.kind === kind && (previous.degree === degree || previous.bowed)) {
       const now = this.context.currentTime;
@@ -215,7 +214,7 @@ export class Orchestra {
 
   preview(kind) {
     const pitch = harmony[this.bar].tones[2];
-    const note = {kit:1, bass:pitch-24, cello:pitch-12}[kind] ?? pitch;
+    const note = kind === 'kit' ? 1 : pitchFor(kind, pitch);
     const voice = this.note('preview', kind, note, .8, 0);
     if (!voice) throw new Error('试音未能启动，请再点一次「试音」。');
     this.release(voice, .32, .78);
@@ -224,15 +223,13 @@ export class Orchestra {
   accent(id, kind, part, power, pan = 0, side = 0) {
     const tones = harmony[this.bar].tones;
     const force = clamp(power, .1, 1);
-    if (part === 'foot') {
-      this.note(id, 'kit', side ? 1 : 0, .32 + .58 * force, pan);
-    } else if (part === 'hit') {
-      this.note(id, 'kit', 1, .26 + .48 * force, pan);
-    } else if (part === 'core') {
-      this.note(id, 'bass', tones[0] - 24, .28 + .46 * force, pan);
-    } else if (part === 'head') {
-      if (kind === 'kit') this.note(id, 'kit', 2, .36 * force, pan);
-      else this.note(id, 'marimba', tones[4], .09 + .17 * force, pan);
+    if (kind === 'kit') {
+      if (part === 'arm' || part === 'foot') this.note(id, kind, side ? 1 : 0, .32 + .58 * force, pan);
+      else if (part === 'head') this.note(id, kind, 2, .36 * force, pan);
+      else if (part === 'core') this.note(id, kind, 0, .28 + .46 * force, pan);
+    } else if (part === 'head' || part === 'core') {
+      const high = part === 'head';
+      this.note(id, kind, pitchFor(kind, tones[high ? 4 : 0]), high ? .09 + .17 * force : .28 + .46 * force, pan);
     }
   }
 }
