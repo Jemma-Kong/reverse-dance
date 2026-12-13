@@ -98,8 +98,10 @@ aside { padding:20px }
 #players { display:grid; gap:8px }
 .person { border:1px solid #333640; background:#212229; border-radius:12px; padding:9px; gap:6px }
 .person.selected { background:color-mix(in srgb, var(--tint) 7%, #191a20); border-color:color-mix(in srgb,var(--tint) 53%, #272733) }
-.person select { flex:1; min-width:60px; max-width:145px; padding:7px; font-size:14px; background:#191a20 }
-.who { padding:6px 2px; gap:9px; white-space:nowrap; font-size:14px; background:transparent; text-align:left; flex:1 }
+.instrument { flex:1; min-width:100px; max-width:150px; color:var(--dim); font-size:11px; display:grid; gap:3px }
+.instrument select { width:100%; min-width:0; color:#f8f6f1; border-color:color-mix(in srgb, var(--tint) 45%, #343541); padding:6px; font-size:14px; background:#191a20 }
+.instrument select:hover { border-color:var(--tint) }
+.who { padding:6px 2px; gap:8px; min-width:0; font-size:14px; background:transparent; text-align:left; flex:1 }
 .who small { display:block; color:var(--dim); font-size:11px; margin-top:3px }
 .dot { background:var(--tint); width:10px; height:10px }
 .person.playing .dot { box-shadow:0 0 11px var(--tint) }
@@ -150,7 +152,7 @@ a { color:inherit; text-underline-offset:3px }
   #testSound { padding:6px 8px }
   input[type=range] { width:72px }
   .volume output,.harmony span { display:none }
-  .person select { max-width:50% }
+  .instrument { max-width:50% }
   #intro p { font-size:12px }
   .pitch kbd { left:7% }
   #message { padding:0 15px 14px }

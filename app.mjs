@@ -1,8 +1,8 @@
 import { Orchestra, harmony, instruments } from './audio.mjs?v=6';
-import { createTrack, describe, assign, trackPose } from './motion.mjs?v=5';
-import { Stage, colors } from './stage.mjs?v=6';
+import { createTrack, describe, assign, trackPose } from './motion.mjs';
+import { Stage, colors } from './stage.mjs?v=8';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
-import { createVision } from './vision.mjs?v=7';
+import { createVision } from './vision.mjs?v=8';
 import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
@@ -64,9 +64,9 @@ ui.testSound.onclick = async () => {
   ui.testSound.disabled = true;
   audioStatus('正在加载音色，首次打开可能需要一点时间…');
   try {
-    await sound.start(session ? players.map(p=>p.kind) : [player.kind]);
+    await sound.start([player.kind]);
     if (id !== previewId || audioBlocked(player)) return;
-    if (session) session.audioReady = true;
+    if (session) session.sounds[player.id] = 'ready';
     const started = performance.now();
     sound.preview(player.kind);
     audioStatus('正在试奏'+instruments[player.kind]+'…');
@@ -79,7 +79,7 @@ ui.testSound.onclick = async () => {
       }
     }, 850);
   } catch (error) {
-    audioStatus(error.message,true);
+    if (id === previewId) audioStatus(error.message,true);
   } finally {
     ui.testSound.disabled = false;
   }
@@ -90,6 +90,20 @@ function stopPlayer(player) {
   player.lastNote = null;
   player.activity = {};
   stage.highlight(player.id,null);
+}
+
+// An instrument change must not pause another dancer or revive an obsolete choice.
+async function prepareInstrument(state,player) {
+  const request = {};
+  state.sounds[player.id] = request;
+  try {
+    await sound.start([player.kind]);
+    if (state.sounds[player.id] === request) state.sounds[player.id] = 'ready';
+  } catch (error) {
+    if (session !== state || state.sounds[player.id] !== request) return;
+    state.sounds[player.id] = 'failed';
+    audioStatus('舞者 '+(player.id+1)+' 的'+instruments[player.kind]+'未就绪。选中这位舞者后点「试音」重试。',true);
+  }
 }
 
 function updateVolume(value) {
@@ -120,13 +134,19 @@ function describeBand() {
   const drums = drummer();
   const lead = leader();
   ui.bandTitle.textContent = ['单人独奏','双人合奏','三人合奏'][n-1] || n+' 人合奏';
-  ui.order.textContent = n === 1 ? '选择你的乐器' : '按画面从左到右站位';
+  ui.order.textContent = n === 1 ? '选择你的乐器' : '每人可随时选乐器';
   ui.harmonyControls.hidden = !lead;
-  ui.instructions.textContent = (n > 1 ? '点舞者名试奏。选择「鼓点」可把鼓手换到该位置。' : '选「鼓点」可以单独练鼓。') +
-    (lead ? (n > 1 ? '舞者 '+(lead.id+1) : '')+'双手举过头顶约一秒切换和声。' : '左右手各抬一次，放下后再抬。');
+  ui.instructions.textContent = (n > 1 ? '从左到右入镜。每人都能换乐器，旋律乐器可重复选。选「鼓点」会与原鼓手交换乐器。' : '选「鼓点」可以单独练鼓。') +
+    (lead ? (n > 1 ? '舞者 '+(lead.id+1)+' ' : '')+'双手举过头顶约一秒切换和声。' : '左右手各抬一次，放下后再抬。');
   if (n === 1) return drums ? '先放下双手，再抬至肩高。左手低鼓，右手手鼓，点头摇沙锤。' : originalMessage;
   const role = drums ? '舞者 '+(drums.id+1)+' 负责鼓点。' : '当前没有鼓手。';
-  return role+n+' 人在同一台摄像头前入镜后自动开始。';
+  return role+n+' 人在同一台摄像头前从左到右站好，入镜后自动开始。';
+}
+
+function liveMessage() {
+  const drums = drummer();
+  message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
+    '抬手选音，放下收音。离开后回到画面即可继续，按 Esc 结束。');
 }
 
 function choose(id) {
@@ -164,9 +184,10 @@ function choose(id) {
     row.append(toggle);
     ui.parts.append(row);
   }
+  const instructions = describeBand();
   if (!session) {
     ui.tip.textContent = ui.current.textContent;
-    message(describeBand());
+    message(instructions);
   }
 }
 
@@ -186,12 +207,20 @@ function renderPlayers() {
     for (const [key,name] of Object.entries(instruments)) select.add(new Option(name,key));
     select.value = player.kind;
     select.onchange = () => {
-      if (session) return;
-      players.forEach(stopPlayer);
+      const before = players.map(p => p.kind);
       setInstrument(players,player,select.value);
-      for (const p of players) p.select.value = p.kind;
+      for (const p of players) {
+        if (before[p.id] === p.kind) continue;
+        stopPlayer(p);
+        p.select.value = p.kind;
+        if (session) {
+          prepareInstrument(session,p);
+          if (session.bound) session.tracks[p.id].resetGesture = true;
+        }
+      }
       choose(player.id);
-      select.blur();
+      if (session?.bound) liveMessage();
+      if (!session) select.blur();
     };
     const mute = document.createElement('button');
     mute.className = 'listen bare';
@@ -208,7 +237,11 @@ function renderPlayers() {
       muteButton();
       audioStatus(player.muted ? '舞者 '+(player.id+1)+' 已静音。' : '',player.muted);
     };
-    row.append(who,select,mute);
+    const picker = document.createElement('label');
+    picker.className = 'instrument';
+    picker.textContent = '乐器';
+    picker.append(select);
+    row.append(who,picker,mute);
     ui.players.append(row);
   }
   choose(Math.min(selected, players.length-1));
@@ -271,7 +304,9 @@ setInterval(() => {
     const active = Object.entries(player.activity).filter(([,a]) => a.until > now);
     player.row.classList.toggle('playing', active.length>0 && !player.muted);
     const role = player.kind === 'kit' ? '鼓手 · ' : '';
-    const text = player.muted ? '已静音' : active.map(([,a])=>a.text).join(' · ') || role+player.state;
+    const status = session?.sounds[player.id];
+    const text = player.muted ? '已静音' : status === 'failed' ? '请重试音色' :
+      status && status !== 'ready' ? '音色加载中' : active.map(([,a])=>a.text).join(' · ') || role+player.state;
     if (player.label.textContent !== text) player.label.textContent = text;
     if (player.id === selected) {
       for (const el of ui.parts.children) {
@@ -399,7 +434,6 @@ function shutdown(reason, error = false, keepStream = false) {
   for (const player of players) {
     stopPlayer(player);
     player.state = '待入镜';
-    player.select.disabled = false;
   }
   ui.cameraLabel.textContent = '开启摄像头';
   ui.camera.classList.remove('stop');
@@ -430,10 +464,14 @@ function updateLive(landmarks, time) {
   const stats = poses.length+' / '+band.length+' 人 · 跟踪 '+state.fps+' fps · 推理 '+Math.round(state.cost)+' ms';
   if (ui.stats.textContent !== stats) ui.stats.textContent = stats;
   if (!state.bound) {
-    stage.drawPoses(poses,poses.map(p => sorted.indexOf(p)),names);
-    for (const [i,p] of band.entries()) p.state = sorted[i] ? '已入镜' : '等待入镜';
+    const duo = band.length === 2;
+    const ids = poses.map(p => duo && poses.length === 1 ? Number(p.shoulders.x < .5) : sorted.indexOf(p));
+    stage.drawPoses(poses,ids,names,duo && poses.length < 2);
+    for (const [i,p] of band.entries()) p.state = ids.includes(i) ? '已入镜' : '等待入镜';
     if (poses.length !== band.length) {
-      ui.tip.textContent = band.length === 1 ? '请正对镜头，露出双肩和手腕' :
+      ui.tip.textContent = duo ? (poses.length ? '请另一人站到画面'+(ids[0] ? '左' : '右')+'侧，露出双肩' :
+        '左右各站一人，让头、双肩和手肘入镜') :
+        band.length === 1 ? '请正对镜头，露出双肩和手腕' :
         '还需 '+(band.length-poses.length)+' 人入镜，也可以直接切换顶部人数';
       return;
     }
@@ -444,9 +482,7 @@ function updateLive(landmarks, time) {
     state.tracks = sorted.map(pose => createTrack(pose,time));
     state.bound = true;
     ui.mode.textContent = '现场演奏';
-    const drums = drummer();
-    message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-      '抬手选音，放下收音。离开后回到画面即可继续，按 Esc 结束。');
+    liveMessage();
   }
   const matches = assign(state.tracks,poses,time);
   let missingFeet = false;
@@ -469,7 +505,7 @@ function updateLive(landmarks, time) {
     const result = track.body.update(pose,time,isDrummer);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
-    if (!state.audioReady) continue;
+    if (state.sounds[id] !== 'ready') continue;
     if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
     if (!isDrummer) moveArm(player,result.arm);
     for (const event of result.events) trigger(player,event.part,event.power,event.side);
@@ -587,10 +623,10 @@ ui.retryVision.onclick = () => {
 async function openCamera(existingStream) {
   endManual();
   sound.silence('preview');
-  const id = ++previewId;
+  previewId++;
   audioStatus('');
-  const state = session = {stream:existingStream,audioReady:false};
-  players.forEach(player => { stopPlayer(player); player.select.disabled = true; });
+  const state = session = {stream:existingStream,sounds:[]};
+  players.forEach(stopPlayer);
   ui.lineup.disabled = true;
   ui.cameraLabel.textContent = '取消启动';
   ui.camera.classList.add('stop');
@@ -607,14 +643,7 @@ async function openCamera(existingStream) {
       video:{width:{ideal:960},height:{ideal:540},facingMode:'user'},audio:false,
     });
     // Unlock sound inside the click, but never gate video or pose loading on audio.
-    audioStatus('正在准备所选乐器…');
-    sound.start(players.map(p=>p.kind)).then(() => {
-      if (session !== state) return;
-      state.audioReady = true;
-      if (id === previewId) audioStatus('');
-    }).catch(error => {
-      if (session === state) audioStatus('声音未就绪。'+error.message+' 可点「试音」重试。',true);
-    });
+    for (const player of players) prepareInstrument(state,player);
     const stream = await pending;
     if (session !== state) {
       stream.getTracks().forEach(track => track.stop());

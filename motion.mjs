@@ -85,7 +85,8 @@ export function assign(tracks, poses, now) {
 
 export function trackPose(track, pose, now) {
   const dt = (now-track.seen)/1000;
-  if (dt > .32 || distance(track.center,pose.center) > Math.max(.12,track.scale*.65)) {
+  if (track.resetGesture || dt > .32 || distance(track.center,pose.center) > Math.max(.12,track.scale*.65)) {
+    track.resetGesture = false;
     track.vx = track.vy = 0;
     // Discard pre-gap motion so the first frame back cannot count as a lift or step.
     track.body = new BodyController(pose);

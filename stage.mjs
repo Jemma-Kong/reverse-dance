@@ -151,7 +151,7 @@ export class Stage {
     c.globalAlpha = 1;
   }
 
-  drawPoses(poses, ids, instruments) {
+  drawPoses(poses, ids, instruments, guideDuo = false) {
     const {width, height, ctx:c} = this;
     const video = this.ui.cameraFeed;
     const scale = Math.min(width/video.videoWidth, height/video.videoHeight);
@@ -161,6 +161,30 @@ export class Stage {
     c.clearRect(0,0,width,height);
     c.lineCap = 'round';
     c.lineWidth = 2;
+    if (guideDuo) {
+      c.save();
+      c.setLineDash([6,8]);
+      c.strokeStyle = '#ffffff9e';
+      c.beginPath();
+      c.moveTo(width/2,height/2-h*.35);
+      c.lineTo(width/2,height/2+h*.35);
+      c.stroke();
+      c.font = '600 13px system-ui';
+      c.textAlign = 'center';
+      for (const side of [0,1]) {
+        if (ids.includes(side)) continue;
+        const label = '舞者 '+(side+1)+' · '+instruments[side];
+        const cx = width/2 + (side ? .25 : -.25)*w;
+        const size = c.measureText(label).width+24;
+        c.fillStyle = '#12131be0';
+        c.beginPath();
+        c.roundRect(cx-size/2,height/2-16,size,32,12);
+        c.fill();
+        c.fillStyle = colors[side];
+        c.fillText(label,cx,height/2+5);
+      }
+      c.restore();
+    }
     for (const [i, pose] of poses.entries()) {
       const id = ids[i];
       if (id === undefined || id < 0) continue;

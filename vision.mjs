@@ -1,13 +1,22 @@
 import { loadAssets } from './pose-assets.mjs';
 import { workerMain } from './vision-worker.mjs';
+import { createDuoDetector } from './duo.mjs';
 
 export async function initializePose(count, assets) {
   const { PoseLandmarker } = await import(assets.bundle);
-  return PoseLandmarker.createFromOptions(assets.fileset, {
+  // In duo mode the same model also sees crops of the same frame. Use
+  // independent inferences so tracking history never leaks across views.
+  const duo = count === 2;
+  const pose = await PoseLandmarker.createFromOptions(assets.fileset, {
     baseOptions: { modelAssetBuffer: assets.model },
-    runningMode: 'VIDEO',
+    runningMode: duo ? 'IMAGE' : 'VIDEO',
+    ...(duo ? {minPoseDetectionConfidence:.32, minPosePresenceConfidence:.4} : {}),
     numPoses: count,
   });
+  return {
+    detectForVideo: (frame,time) => duo ? pose.detect(frame) : pose.detectForVideo(frame,time),
+    close: () => pose.close(),
+  };
 }
 
 function workerClient() {
@@ -110,29 +119,29 @@ export async function createVision(count, { forceMainThread = false, signal, pro
   }
   if (!client) instance = await startOnMain(count, assets, signal);
 
+  async function infer(video, timestampMs) {
+    if (closed) throw new DOMException('姿态检测已关闭', 'AbortError');
+    if (client) {
+      const bitmap = await createImageBitmap(video);
+      try {
+        if (closed) throw new DOMException('姿态检测已关闭', 'AbortError');
+        return await client.request({ type: 'detect', bitmap, timestampMs }, [bitmap]);
+      } finally {
+        bitmap.close();
+      }
+    }
+    const result = instance.detectForVideo(video, timestampMs);
+    try {
+      return result.landmarks;
+    } finally {
+      result.close();
+    }
+  }
   return {
     get backend() {
       return client ? 'worker' : 'main';
     },
-
-    async detect(video, timestampMs) {
-      if (closed) throw new DOMException('姿态检测已关闭', 'AbortError');
-      if (client) {
-        const bitmap = await createImageBitmap(video);
-        try {
-          if (closed) throw new DOMException('姿态检测已关闭', 'AbortError');
-          return await client.request({ type: 'detect', bitmap, timestampMs }, [bitmap]);
-        } finally {
-          bitmap.close();
-        }
-      }
-      const result = instance.detectForVideo(video, timestampMs);
-      try {
-        return result.landmarks;
-      } finally {
-        result.close();
-      }
-    },
+    detect: count === 2 ? createDuoDetector(infer) : infer,
 
     close() {
       if (closed) return;
