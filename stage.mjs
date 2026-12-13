@@ -20,29 +20,32 @@ export class Stage {
       ui.pitchKeys.append(el);
       return el;
     });
-    const resize = new ResizeObserver(() => this.resize());
-    resize.observe(ui.surface);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.resize()).observe(ui.surface);
+    else window.addEventListener('resize', () => this.resize());
     this.resize();
     this.showCamera(false);
-    this.lastDraw = -Infinity;
-    const frame = time => {
-      if (!this.camera && time - this.lastDraw > 32 && (this.dynamic || this.needsDraw)) {
-        this.drawStrings(time);
-      }
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
+  }
+
+  // Redraw the strings on interaction only. A software renderer otherwise
+  // spends time compositing the full canvas even when nobody is playing.
+  invalidate() {
+    if (this.camera || this.queued) return;
+    this.queued = true;
+    requestAnimationFrame(time => {
+      this.queued = false;
+      if (!this.camera) this.drawStrings(time);
+    });
   }
 
   resize() {
     const rect = this.ui.surface.getBoundingClientRect();
-    const scale = Math.min(devicePixelRatio, 2);
+    const scale = Math.min(devicePixelRatio, 1.5);
     this.width = rect.width;
     this.height = rect.height;
     this.ui.strings.width = Math.round(rect.width * scale);
     this.ui.strings.height = Math.round(rect.height * scale);
     this.ctx.setTransform(scale,0,0,scale,0,0);
-    this.needsDraw = true;
+    this.invalidate();
   }
 
   showCamera(enabled) {
@@ -54,7 +57,7 @@ export class Stage {
     this.ui.strings.style.cursor = enabled ? 'default' : 'crosshair';
     this.ui.strings.style.touchAction = enabled ? 'auto' : 'none';
     this.ctx.clearRect(0,0,this.width,this.height);
-    this.needsDraw = true;
+    this.invalidate();
   }
 
   showInstrument(drums) {
@@ -72,7 +75,7 @@ export class Stage {
     for (const [i, key] of this.keys.entries()) {
       key.classList.toggle('on', Array.from(this.highlights.values()).includes(i));
     }
-    this.needsDraw = true;
+    this.invalidate();
   }
 
   gesture(event) {
@@ -103,7 +106,6 @@ export class Stage {
     const c = this.ctx, w = this.width, h = this.height;
     if (!w || !h) return;
     this.lastDraw = now;
-    this.needsDraw = false;
     const time = this.dynamic ? now*.00044 : 0;
     const wash = c.createRadialGradient(w*.59,h*.7,0,w*.55,h*.69,Math.max(w,h)*.71);
     wash.addColorStop(0,'#2e2542');
@@ -122,9 +124,9 @@ export class Stage {
     for (const [degree, color] of palette.entries()) {
       const active = this.keys[degree].classList.contains('on');
       c.strokeStyle = color;
-      for (let i=-10;i<=10;i++) {
+      for (let i=-9;i<=9;i+=3) {
         const center = i===0;
-        c.globalAlpha = center ? (active ? .98 : .73) : (active ? .17 : .095)*(1-Math.abs(i)/14);
+        c.globalAlpha = center ? (active ? .98 : .73) : (active ? .23 : .14)*(1-Math.abs(i)/14);
         c.lineWidth = center ? (active?3:1.45) : .9;
         c.beginPath();
         for (let j=0;j<=120;j++) {

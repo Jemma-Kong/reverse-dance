@@ -1,8 +1,8 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=5';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=6';
 import { createTrack, describe, assign, trackPose } from './motion.mjs?v=5';
-import { Stage, colors } from './stage.mjs?v=5';
+import { Stage, colors } from './stage.mjs?v=6';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
-import { createVision } from './vision.mjs?v=4';
+import { createVision } from './vision.mjs?v=6';
 import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
@@ -64,8 +64,9 @@ ui.testSound.onclick = async () => {
   ui.testSound.disabled = true;
   audioStatus('正在加载音色，首次打开可能需要一点时间…');
   try {
-    await sound.start();
+    await sound.start(session ? players.map(p=>p.kind) : [player.kind]);
     if (id !== previewId || audioBlocked(player)) return;
+    if (session) session.audioReady = true;
     const started = performance.now();
     sound.preview(player.kind);
     audioStatus('正在试奏'+instruments[player.kind]+'…');
@@ -276,7 +277,8 @@ setInterval(() => {
       for (const el of ui.parts.children) {
         el.classList.toggle('active', active.some(([part]) => part === el.dataset.part));
       }
-      ui.part.textContent = active.map(([,a])=>a.text).join(' · ');
+      const activeParts = active.map(([,a])=>a.text).join(' · ');
+      if (ui.part.textContent !== activeParts) ui.part.textContent = activeParts;
       if (!ui.drumPads.hidden) {
         for (const pad of ui.drumPads.children) pad.classList.toggle('on',active.some(([,a])=>a.text === pad.firstChild.textContent));
       }
@@ -306,7 +308,7 @@ async function playManual(gesture, key) {
   if (audioBlocked(players[selected],'arm')) return;
   const action = manual = {player:players[selected], gesture, key};
   try {
-    await sound.start();
+    await sound.start([action.player.kind]);
     if (manual === action) {
       action.ready = true;
       moveArm(action.player, action.gesture);
@@ -339,7 +341,7 @@ async function playPart(code) {
   if (!action || session || audioBlocked(player,action[0])) return;
   const revision = previewId;
   try {
-    await sound.start();
+    await sound.start([player.kind]);
     if (!session && revision === previewId) trigger(player,action[0],.8,action[1]);
   } catch (error) { audioStatus(error.message,true); }
 }
@@ -382,6 +384,9 @@ ui.rebind.onclick = resetBinding;
 function shutdown(reason, error = false, keepStream = false) {
   const old = session;
   session = undefined;
+  if (old) audioStatus('');
+  clearTimeout(old?.hintTimer);
+  old?.abort?.abort();
   old?.vision?.close();
   if (old?.frameId) {
     if (ui.cameraFeed.cancelVideoFrameCallback) ui.cameraFeed.cancelVideoFrameCallback(old.frameId);
@@ -399,6 +404,7 @@ function shutdown(reason, error = false, keepStream = false) {
   ui.cameraLabel.textContent = '开启摄像头';
   ui.camera.classList.remove('stop');
   ui.rebind.hidden = true;
+  ui.retryVision.hidden = true;
   ui.lineup.disabled = false;
   ui.stats.textContent = '';
   ui.mode.textContent = '自由试奏';
@@ -463,6 +469,7 @@ function updateLive(landmarks, time) {
     const result = track.body.update(pose,time,isDrummer);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
+    if (!state.audioReady) continue;
     if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
     if (!isDrummer) moveArm(player,result.arm);
     for (const event of result.events) trigger(player,event.part,event.power,event.side);
@@ -477,88 +484,169 @@ function updateLive(landmarks, time) {
 function capture(state) {
   const video = ui.cameraFeed;
   const tracker = new JointTracker(video);
-  Object.assign(state,{frames:0,reportAt:performance.now(),fps:0,cost:0});
+  const vision = state.vision;
+  Object.assign(state,{frames:0,reportAt:performance.now(),fps:0,cost:0,busy:false,mediaTime:null});
   const schedule = () => {
-    if (session !== state) return;
+    if (session !== state || state.vision !== vision) return;
     state.frameId = video.requestVideoFrameCallback ?
       video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
   };
   async function frame() {
-    if (session !== state) return;
+    if (session !== state || state.vision !== vision) return;
     schedule();
     if (document.hidden || video.readyState < 2 || state.mediaTime === video.currentTime) return;
-    state.mediaTime = video.currentTime;
     const time = performance.now();
-    const snapshot = tracker.frame(video,time);
-    updateLive(snapshot,time);
-    if (state.busy) return;
-    state.busy = true;
+    if (time - state.sampledAt < 32) return;
+    state.sampledAt = time;
+    state.mediaTime = video.currentTime;
+    let sent = false;
     try {
-      const poses = await state.vision.detect(video,time);
-      if (session !== state) return;
+      const snapshot = tracker.frame(video,time);
+      updateLive(snapshot,time);
+      if (state.busy) return;
+      sent = state.busy = true;
+      const poses = await vision.detect(video,time);
+      if (session !== state || state.vision !== vision) return;
       const duration = performance.now()-time;
       state.cost = state.cost ? .8*state.cost + .2*duration : duration;
       tracker.detect(poses,snapshot,performance.now());
     } catch (error) {
-      if (session === state) shutdown('姿态检测中断，请重开摄像头。'+error.message,true);
-    } finally { state.busy = false; }
+      if (session === state && state.vision === vision) previewOnly(state, error);
+    } finally {
+      if (sent && state.vision === vision) state.busy = false;
+    }
   }
   schedule();
 }
 
-async function openCamera(existingStream) {
-  endManual();
-  sound.silence('preview');
-  previewId++;
-  audioStatus('');
-  const state = session = {stream:existingStream};
-  players.forEach(player => { stopPlayer(player); player.select.disabled = true; });
-  ui.lineup.disabled = true;
-  ui.cameraLabel.textContent = '取消启动';
-  ui.camera.classList.add('stop');
-  ui.mode.textContent = '启动中';
-  message(existingStream ? '正在切换至'+ui.bandTitle.textContent+'…' : '正在准备摄像头、姿态模型和音色，首次加载约需下载 20 MB…');
+function previewOnly(state, error) {
+  clearTimeout(state.hintTimer);
+  state.abort?.abort();
+  state.vision?.close();
+  state.vision = null;
+  state.bound = false;
+  for (const player of players) {
+    stopPlayer(player);
+    player.state = '等待识别';
+  }
+  stage.showCamera(true);
+  ui.stats.textContent = '';
+  ui.mode.textContent = '摄像头预览';
+  ui.tip.textContent = '画面已开启，动作识别未就绪';
+  ui.retryVision.hidden = false;
+  ui.rebind.hidden = true;
+  message('动作识别未能启动。请检查网络后点「重试识别」，无需重新授权摄像头。',true);
+  console.warn('Pose recognition unavailable',error);
+}
+
+async function startTracking(state) {
+  const abort = state.abort = new AbortController();
+  ui.retryVision.hidden = true;
+  ui.mode.textContent = '摄像头已开启';
+  ui.tip.textContent = '正在加载动作识别…';
+  message('画面已开启。首次加载姿态模型约需下载 15 MB，可随时切换人数或结束。');
+  state.hintTimer = setTimeout(() => {
+    if (state !== session || abort.signal.aborted) return;
+    ui.retryVision.hidden = false;
+    message('摄像头正常，识别模型还在加载。可以继续等待，或点「重试识别」。');
+  },15000);
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('请用 Chrome、Edge 或 Safari 打开 HTTPS 演奏页，允许摄像头访问。');
-    await Promise.all([
-      sound.start(),
-      createVision(players.length).then(vision => {
-        if (session !== state) vision.close();
-        else state.vision = vision;
-      }),
-      (existingStream ? Promise.resolve(existingStream) : navigator.mediaDevices.getUserMedia({
-        video:{width:{ideal:960},height:{ideal:540},facingMode:'user'},audio:false,
-      })).then(stream => {
-        if (session !== state) {
-          stream.getTracks().forEach(track => track.stop());
-          return;
-        }
-        state.stream = stream;
-        stream.getVideoTracks()[0].onended = () => {
-          if (session === state) shutdown('摄像头连接已断开。',true);
-        };
-        if (ui.cameraFeed.srcObject !== stream) ui.cameraFeed.srcObject = stream;
-        return ui.cameraFeed.play();
-      }),
-    ]);
-    if (session !== state) return;
-    stage.showCamera(true);
-    ui.lineup.disabled = false;
-    ui.cameraLabel.textContent = '结束演奏';
+    const vision = await createVision(players.length,{signal:abort.signal});
+    if (state !== session || abort.signal.aborted) {
+      vision.close();
+      return;
+    }
+    clearTimeout(state.hintTimer);
+    state.vision = vision;
+    ui.retryVision.hidden = true;
     ui.rebind.hidden = players.length === 1;
     resetBinding();
     capture(state);
   } catch (error) {
+    if (session === state && !abort.signal.aborted) previewOnly(state,error);
+  }
+}
+
+ui.retryVision.onclick = () => {
+  if (!session?.stream || session.vision) return;
+  session.abort?.abort();
+  clearTimeout(session.hintTimer);
+  return startTracking(session);
+};
+
+async function openCamera(existingStream) {
+  endManual();
+  sound.silence('preview');
+  const id = ++previewId;
+  audioStatus('');
+  const state = session = {stream:existingStream,audioReady:false};
+  players.forEach(player => { stopPlayer(player); player.select.disabled = true; });
+  ui.lineup.disabled = true;
+  ui.cameraLabel.textContent = '取消启动';
+  ui.camera.classList.add('stop');
+  ui.mode.textContent = existingStream ? '切换人数' : '等待摄像头';
+  ui.tip.textContent = existingStream ? '正在切换人数…' : '请在浏览器提示中允许使用摄像头';
+  message(existingStream ? '正在切换至'+ui.bandTitle.textContent+'…' : '正在请求摄像头。请在地址栏附近的权限提示中选择「允许」。');
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前页面无法调用摄像头。请复制网址到 Edge 或 Chrome，使用 HTTPS 或本机地址打开。');
+    state.hintTimer = setTimeout(() => {
+      if (session !== state) return;
+      message('还在等待摄像头权限。请检查地址栏的摄像头图标。如果没有弹窗，请用 Edge 或 Chrome 单独打开此页面。',true);
+    },7000);
+    const pending = existingStream || navigator.mediaDevices.getUserMedia({
+      video:{width:{ideal:960},height:{ideal:540},facingMode:'user'},audio:false,
+    });
+    // Unlock sound inside the click, but never gate video or pose loading on audio.
+    audioStatus('正在准备所选乐器…');
+    sound.start(players.map(p=>p.kind)).then(() => {
+      if (session !== state) return;
+      state.audioReady = true;
+      if (id === previewId) audioStatus('');
+    }).catch(error => {
+      if (session === state) audioStatus('声音未就绪。'+error.message+' 可点「试音」重试。',true);
+    });
+    const stream = await pending;
+    if (session !== state) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    clearTimeout(state.hintTimer);
+    state.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') throw new DOMException('没有可用的视频轨道','NotFoundError');
+    track.onended = () => {
+      if (session === state) shutdown('摄像头连接已断开，请重新开启。',true);
+    };
+    const video = ui.cameraFeed;
+    stage.showCamera(true);
+    video.muted = true;
+    if (video.srcObject !== stream) video.srcObject = stream;
+    ui.cameraLabel.textContent = '结束演奏';
+    ui.mode.textContent = '正在打开画面';
+    ui.tip.textContent = '正在等待摄像头画面…';
+    message('摄像头已授权，正在读取画面。');
+    state.hintTimer = setTimeout(() => {
+      if (session === state) shutdown('摄像头未返回画面，请检查镜头遮挡开关和其他相机应用，然后重试。',true);
+    },12000);
+    await video.play();
+    if (session !== state) return;
+    clearTimeout(state.hintTimer);
+    ui.lineup.disabled = false;
+    await startTracking(state);
+  } catch (error) {
     if (session !== state) return;
     const text = {
-      NotAllowedError:'请在浏览器中允许摄像头权限，再开启演奏。',
+      NotAllowedError:'摄像头权限被拒绝。请点地址栏左侧的网站设置，允许摄像头后重试。内置浏览器无法授权时，请用 Edge 或 Chrome 打开。',
       NotFoundError:'未找到摄像头。连接后可重试，也可以用琴弦实时演奏。',
-      NotReadableError:'摄像头正被占用，请关闭占用它的程序后重试。',
+      NotReadableError:'无法读取摄像头，请检查镜头开关，并关闭可能占用摄像头的会议应用后重试。',
+      SecurityError:'当前浏览器限制了摄像头。请复制网址到 Edge 或 Chrome 单独打开。',
+      AbortError:'摄像头启动中断，请关闭其他使用摄像头的应用后重试。',
     };
     shutdown(text[error.name] || '启动失败。'+error.message,true);
   }
 }
 ui.camera.onclick = () => session ? shutdown() : openCamera();
+ui.startup.hidden = true;
 window.addEventListener('pagehide',()=>shutdown());
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {

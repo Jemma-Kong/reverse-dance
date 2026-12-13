@@ -47,18 +47,17 @@ export class Orchestra {
     this.leads = new Map();
     this.volume = .64;
     this.bar = 0;
-    // Decode locally before the first short tap, with no sound output or mic access.
-    this.load().catch(() => {});
+    this.loading = new Map();
   }
 
-  async start() {
+  async start(kinds) {
     if (!this.context || this.context.state === 'closed') this.setup();
     // A user gesture must resume audio immediately, before awaiting network or decoding.
     const resumed = this.context.state === 'running' ? Promise.resolve() : this.context.resume();
     let timer;
     try {
       await Promise.race([
-        Promise.all([resumed, this.load()]),
+        Promise.all([resumed, this.load(kinds)]),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('音色还在加载，请稍后再点「试音」。')), 45000);
         }),
@@ -98,22 +97,31 @@ export class Orchestra {
     return peak;
   }
 
-  load() {
-    if (this.loading) return this.loading;
-    const decoder = this.context ?? new OfflineAudioContext(1, 1, 44100);
-    const pending = Object.entries(roots).flatMap(([kind, pitches]) =>
-      pitches.map(async (_, i) => {
-        const key = kind + i;
-        if (this.buffers.has(key)) return;
-        const response = await fetch('./sounds/' + key + '.wav');
-        if (!response.ok) throw new Error('音色加载失败，请刷新后重试');
-        this.buffers.set(key, await decoder.decodeAudioData(await response.arrayBuffer()));
-      }));
-    this.loading = Promise.all(pending).catch(error => {
-      this.loading = null;
-      throw error;
-    });
-    return this.loading;
+  load(kinds = Object.keys(roots)) {
+    return Promise.all([...new Set(kinds)].flatMap(kind =>
+      roots[kind].map((_, i) => this.loadSample(kind + i))));
+  }
+
+  loadSample(key) {
+    if (this.buffers.has(key)) return;
+    if (this.loading.has(key)) return this.loading.get(key);
+    const fetchSample = async () => {
+      const control = new AbortController();
+      const timer = setTimeout(() => control.abort(), 40000);
+      try {
+        const response = await fetch('./sounds/' + key + '.wav', {signal:control.signal});
+        if (!response.ok) throw new Error();
+        const data = await response.arrayBuffer();
+        this.buffers.set(key, await this.context.decodeAudioData(data));
+      } catch {
+        throw new Error('音色未能加载，请点「试音」重试。');
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const pending = fetchSample().finally(() => this.loading.delete(key));
+    this.loading.set(key, pending);
+    return pending;
   }
 
   setVolume(level) {

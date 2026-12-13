@@ -15,11 +15,12 @@ export async function initializePose(count, assets) {
 
 function workerClient() {
   // MediaPipe's Emscripten loader calls importScripts. This must be a classic worker.
-  const worker = new Worker(new URL('./vision-worker.mjs', import.meta.url));
+  const worker = new Worker(new URL('./vision-worker.mjs?v=6', import.meta.url));
   let pending;
   let closed = false;
 
   const close = (error = new DOMException('姿态检测已关闭', 'AbortError')) => {
+    if (closed) return;
     closed = true;
     worker.terminate();
     pending?.reject(error);
@@ -53,26 +54,35 @@ function workerClient() {
   };
 }
 
-export async function createVision(count, { forceMainThread = false } = {}) {
+export async function createVision(count, { forceMainThread = false, signal } = {}) {
   if (!Number.isInteger(count) || count < 1) throw new RangeError('舞者人数必须为正整数');
+  if (signal?.aborted) throw new DOMException('已取消识别','AbortError');
   let client;
   let instance;
   let closed = false;
 
   if (!forceMainThread && typeof Worker === 'function' && typeof createImageBitmap === 'function') {
     let timeout;
+    const cancel = () => client?.close();
     try {
       client = workerClient();
+      signal?.addEventListener('abort',cancel,{once:true});
       // Allow for the first download of the model and WebAssembly on a shared network.
       timeout = setTimeout(() => client?.close(new Error('姿态检测 Worker 初始化超时')), 90000);
       await client.request({ type: 'init', count, assets });
     } catch (error) {
       client?.close();
+      if (signal?.aborted) throw error;
       client = undefined;
       console.warn('姿态检测 Worker 启动失败，改用主线程。', error);
     } finally {
+      signal?.removeEventListener('abort',cancel);
       clearTimeout(timeout);
     }
+  }
+  if (signal?.aborted) {
+    client?.close();
+    throw new DOMException('已取消识别','AbortError');
   }
   if (!client) instance = await initializePose(count, assets);
 

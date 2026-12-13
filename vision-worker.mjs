@@ -3,7 +3,7 @@ let pose;
 self.addEventListener('message', async ({ data }) => {
   try {
     if (data.type === 'init') {
-      const { initializePose } = await import('./vision.mjs');
+      const { initializePose } = await import('./vision.mjs?v=6');
       pose = await initializePose(data.count, data.assets);
       self.postMessage({});
       return;

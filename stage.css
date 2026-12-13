@@ -8,6 +8,9 @@
 }
 body { margin:0; background:#0e0f12; color:var(--ink); font-size:15px }
 main { width:min(1460px,94vw); margin:auto }
+#startup { padding:12px 0; line-height:1.6; color:var(--gold) }
+.barActions { flex-wrap:wrap; justify-content:flex-end }
+button,select { touch-action:manipulation }
 header,footer,.brand,.volume,.sectionTitle,.bar,.bar>div,.live,.stageTop,.stageBottom,.person,.part,.who,.primary,.listen {
   display:flex; align-items:center
 }
@@ -88,6 +91,7 @@ kbd { font:500 13px/1 "Segoe UI",sans-serif; color:#e3e2ea; border:1px solid #ff
 .primary.stop:hover { background:#573633 }
 #message { padding:0 22px 19px; font-size:13px; color:var(--dim); line-height:1.65 }
 #message.error { color:#ffb8a6 }
+#retryVision { color:var(--gold); background:#302922; font-size:14px }
 aside { padding:20px }
 .sectionTitle { margin-bottom:15px }
 #players { display:grid; gap:8px }
