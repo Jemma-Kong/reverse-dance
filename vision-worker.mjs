@@ -1,25 +1,27 @@
-let pose;
+// Serialized into a classic worker. Keep this function independent of module scope.
+export function workerMain(initializePose) {
+  let pose;
 
-self.addEventListener('message', async ({ data }) => {
-  try {
-    if (data.type === 'init') {
-      const { initializePose } = await import('./vision.mjs?v=6');
-      pose = await initializePose(data.count, data.assets);
-      self.postMessage({});
-      return;
-    }
-
+  self.addEventListener('message', async ({ data }) => {
     try {
-      const result = pose.detectForVideo(data.bitmap, data.timestampMs);
-      try {
-        self.postMessage({ landmarks: result.landmarks });
-      } finally {
-        result.close();
+      if (data.type === 'init') {
+        pose = await initializePose(data.count, data.assets);
+        self.postMessage({});
+        return;
       }
-    } finally {
-      data.bitmap.close();
+
+      try {
+        const result = pose.detectForVideo(data.bitmap, data.timestampMs);
+        try {
+          self.postMessage({ landmarks: result.landmarks });
+        } finally {
+          result.close();
+        }
+      } finally {
+        data.bitmap.close();
+      }
+    } catch (error) {
+      self.postMessage({ error: error.message || String(error) });
     }
-  } catch (error) {
-    self.postMessage({ error: error.message || String(error) });
-  }
-});
+  });
+}

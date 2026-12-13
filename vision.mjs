@@ -1,13 +1,10 @@
-// Resolve from this module so deployments under a project subpath work offline too.
-const root = new URL('./vendor/mediapipe/', import.meta.url).href;
-const assets = { root, model: root + 'pose.task' };
+import { loadAssets } from './pose-assets.mjs';
+import { workerMain } from './vision-worker.mjs';
 
 export async function initializePose(count, assets) {
-  const { root, model } = assets;
-  const { FilesetResolver, PoseLandmarker } = await import(root + 'vision_bundle.mjs');
-  const fileset = await FilesetResolver.forVisionTasks(root + 'wasm');
-  return PoseLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: model },
+  const { PoseLandmarker } = await import(assets.bundle);
+  return PoseLandmarker.createFromOptions(assets.fileset, {
+    baseOptions: { modelAssetBuffer: assets.model },
     runningMode: 'VIDEO',
     numPoses: count,
   });
@@ -15,7 +12,10 @@ export async function initializePose(count, assets) {
 
 function workerClient() {
   // MediaPipe's Emscripten loader calls importScripts. This must be a classic worker.
-  const worker = new Worker(new URL('./vision-worker.mjs?v=6', import.meta.url));
+  const source = new Blob(['(',workerMain.toString(),')(',initializePose.toString(),')'], {type:'text/javascript'});
+  const url = URL.createObjectURL(source);
+  let worker;
+  try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
   let pending;
   let closed = false;
 
@@ -54,9 +54,34 @@ function workerClient() {
   };
 }
 
-export async function createVision(count, { forceMainThread = false, signal } = {}) {
+async function startOnMain(count, assets, signal) {
+  let cancelled = false;
+  let timer;
+  let abort;
+  const timeout = new Promise((_,reject) => {
+    abort = () => reject(new DOMException('已取消识别','AbortError'));
+    signal?.addEventListener('abort',abort,{once:true});
+    timer = setTimeout(() => reject(new Error('识别引擎启动超时')), 15000);
+  });
+  const start = initializePose(count, assets).then(pose => {
+    if (cancelled) pose.close();
+    return pose;
+  });
+  try {
+    return await Promise.race([start,timeout]);
+  } finally {
+    cancelled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort',abort);
+  }
+}
+
+export async function createVision(count, { forceMainThread = false, signal, progress } = {}) {
   if (!Number.isInteger(count) || count < 1) throw new RangeError('舞者人数必须为正整数');
   if (signal?.aborted) throw new DOMException('已取消识别','AbortError');
+  const assets = await loadAssets(signal,progress);
+  if (signal?.aborted) throw new DOMException('已取消识别','AbortError');
+  progress?.({starting:true});
   let client;
   let instance;
   let closed = false;
@@ -67,8 +92,7 @@ export async function createVision(count, { forceMainThread = false, signal } = 
     try {
       client = workerClient();
       signal?.addEventListener('abort',cancel,{once:true});
-      // Allow for the first download of the model and WebAssembly on a shared network.
-      timeout = setTimeout(() => client?.close(new Error('姿态检测 Worker 初始化超时')), 90000);
+      timeout = setTimeout(() => client?.close(new Error('姿态检测 Worker 初始化超时')), 10000);
       await client.request({ type: 'init', count, assets });
     } catch (error) {
       client?.close();
@@ -84,7 +108,7 @@ export async function createVision(count, { forceMainThread = false, signal } = 
     client?.close();
     throw new DOMException('已取消识别','AbortError');
   }
-  if (!client) instance = await initializePose(count, assets);
+  if (!client) instance = await startOnMain(count, assets, signal);
 
   return {
     get backend() {

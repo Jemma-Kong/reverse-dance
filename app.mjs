@@ -2,7 +2,7 @@ import { Orchestra, harmony, instruments } from './audio.mjs?v=6';
 import { createTrack, describe, assign, trackPose } from './motion.mjs?v=5';
 import { Stage, colors } from './stage.mjs?v=6';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
-import { createVision } from './vision.mjs?v=6';
+import { createVision } from './vision.mjs?v=7';
 import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
@@ -530,12 +530,15 @@ function previewOnly(state, error) {
     player.state = '等待识别';
   }
   stage.showCamera(true);
-  ui.stats.textContent = '';
+  const download = error.code === 'download';
+  if (!download) ui.stats.textContent = '';
   ui.mode.textContent = '摄像头预览';
-  ui.tip.textContent = '画面已开启，动作识别未就绪';
+  ui.tip.textContent = download ? '下载中断，已保留进度' : '识别引擎未能启动';
   ui.retryVision.hidden = false;
   ui.rebind.hidden = true;
-  message('动作识别未能启动。请检查网络后点「重试识别」，无需重新授权摄像头。',true);
+  message(download ? '请检查网络后点「重试识别」，只补下载缺失的文件，无需重新开摄像头。' :
+    error.code === 'browser' ? '浏览器缺少识别所需功能。请用新版 Chrome 或 Edge 打开演奏台网址。' :
+    '识别引擎启动或运行失败。请点「重试识别」，若仍失败，请用独立的 Chrome 或 Edge 窗口打开并检查硬件加速。',true);
   console.warn('Pose recognition unavailable',error);
 }
 
@@ -544,19 +547,26 @@ async function startTracking(state) {
   ui.retryVision.hidden = true;
   ui.mode.textContent = '摄像头已开启';
   ui.tip.textContent = '正在加载动作识别…';
-  message('画面已开启。首次加载姿态模型约需下载 15 MB，可随时切换人数或结束。');
-  state.hintTimer = setTimeout(() => {
+  function progress({loaded,total,retry,starting}) {
     if (state !== session || abort.signal.aborted) return;
-    ui.retryVision.hidden = false;
-    message('摄像头正常，识别模型还在加载。可以继续等待，或点「重试识别」。');
-  },15000);
+    if (starting || loaded === total) {
+      ui.stats.textContent = '100%';
+      ui.tip.textContent = '正在启动人体识别…';
+      message('识别文件已就绪。请让双肩和手腕出现在画面里。');
+      return;
+    }
+    ui.stats.textContent = '识别加载 ' + Math.floor(100*loaded/total) + '%';
+    ui.tip.textContent = '已校验 ' + (loaded/1e6).toFixed(1) + ' / ' + (total/1e6).toFixed(1) + ' MB';
+    message(retry ? '网络不稳定，正在自动重试（'+retry+'/2），已完成的部分会保留。' :
+      '正在准备人体识别，首次下载可能需要一些时间。完成后自动开始，无需重新开启摄像头。');
+  }
   try {
-    const vision = await createVision(players.length,{signal:abort.signal});
+    const vision = await createVision(players.length,{signal:abort.signal,progress});
     if (state !== session || abort.signal.aborted) {
       vision.close();
       return;
     }
-    clearTimeout(state.hintTimer);
+    ui.stats.textContent = '';
     state.vision = vision;
     ui.retryVision.hidden = true;
     ui.rebind.hidden = players.length === 1;

@@ -72,6 +72,7 @@ video { object-fit:contain; transform:scaleX(-1) }
 .live i,.dot { flex:none; background:var(--gold); width:8px; height:8px; border-radius:50% }
 .camera .live i { background:#74e9ad; box-shadow:0 0 12px #74e9ad }
 #stats { font-variant-numeric:tabular-nums }
+.camera #stats:not(:empty),.camera #tip:not(:empty) { background:#12131bc9; padding:5px 9px; border-radius:10px; color:white }
 #intro { top:16%; text-align:center }
 #intro h2 { font-size:clamp(23px,2.35vw,38px); font-weight:550; letter-spacing:.02em }
 #intro p { color:#c2bdcf; margin-top:9px; font-size:14px }
