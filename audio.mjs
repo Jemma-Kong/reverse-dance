@@ -26,6 +26,16 @@ const roots = {
 const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const rateFor = (note, root) => Math.pow(2, (note - root) / 12);
 const pitchFor = (kind, tone) => tone - ({cello:12, bass:24}[kind] ?? 0);
+// Balance the recorded attacks before the shared compressor. The drum
+// transients and upper piano/harp samples peak well above the middle notes.
+const trim = {
+  harp: [1, 1, 1, .83],
+  piano: [1, 1, 1, .83, .86],
+  cello: [1, 1, 1],
+  marimba: [.93, .83, .8],
+  bass: [.76, .73],
+  kit: [.53, .64, .56],
+};
 
 // The published HTML includes the same recorded attacks and sustain lengths.
 // Decode them synchronously into Web Audio, with no network or media decoder.
@@ -67,12 +77,13 @@ function readRecording(context,data) {
   return buffer;
 }
 
-function shortRoom(context) {
-  const impulse = context.createBuffer(2, Math.round(context.sampleRate * 1.15), context.sampleRate);
+function roomReverb(context) {
+  const impulse = context.createBuffer(2, Math.round(context.sampleRate * 2.45), context.sampleRate);
   for (let side = 0; side < 2; side++) {
     const data = impulse.getChannelData(side);
-    for (let i = Math.floor(.019 * context.sampleRate); i < data.length; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-6.3 * i / data.length);
+    for (let i = Math.ceil(.026 * context.sampleRate); i < data.length; i++) {
+      const t = i / context.sampleRate - .026;
+      data[i] = (Math.random()*2-1) * Math.min(1,t/.065) * Math.exp(-3.05*t);
     }
   }
   const room = context.createConvolver();
@@ -88,6 +99,7 @@ export class Orchestra {
     this.voices = new Set();
     this.leads = new Map();
     this.volume = .64;
+    this.mixGain = 1;
     this.bar = 0;
     this.loading = new Map();
   }
@@ -123,18 +135,28 @@ export class Orchestra {
       if (ctx === this.context) this.onState?.(ctx.state);
     };
     this.bus = ctx.createGain();
+    this.bus.gain.value = this.mixGain;
     this.level = ctx.createGain();
     this.level.gain.value = this.volume;
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -11;
-    limiter.knee.value = 8;
-    limiter.ratio.value = 10;
-    limiter.attack.value = .002;
-    limiter.release.value = .18;
+    limiter.threshold.value = -12;
+    limiter.knee.value = 12;
+    limiter.ratio.value = 6;
+    limiter.attack.value = .004;
+    limiter.release.value = .24;
     this.bus.connect(limiter);
+    // Keep the direct path immediate. Only the soft stereo tail is delayed
+    // and band-limited, so low drum hits don't wash over the melody.
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 245;
+    highpass.Q.value = .5;
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.frequency.value = 5100;
+    lowpass.Q.value = .55;
     const wet = ctx.createGain();
-    wet.gain.value = .14;
-    this.bus.connect(shortRoom(ctx)).connect(wet).connect(limiter);
+    wet.gain.value = .58;
+    this.bus.connect(highpass).connect(lowpass).connect(roomReverb(ctx)).connect(wet).connect(limiter);
     this.meter = ctx.createAnalyser();
     this.meter.fftSize = 2048;
     this.samples = new Float32Array(this.meter.fftSize);
@@ -186,34 +208,40 @@ export class Orchestra {
     if (this.level) this.level.gain.setTargetAtTime(level, this.context.currentTime, .02);
   }
 
+  setPlayers(count) {
+    this.mixGain = 1 / Math.sqrt(1 + .37 * Math.max(0,count-1));
+    if (this.bus) this.bus.gain.setTargetAtTime(this.mixGain,this.context.currentTime,.07);
+  }
+
   setBar(index) {
     this.bar = (index + harmony.length) % harmony.length;
     this.silence();
   }
 
   release(voice, tail = .1, minimum = 0) {
-    if (!voice || voice.released) return;
+    if (!voice) return;
     const releaseAt = Math.max(this.context.currentTime, voice.started + minimum);
-    voice.released = true;
+    if (voice.stopAt <= releaseAt + tail + .02) return;
+    voice.stopAt = releaseAt + tail + .02;
     voice.gain.gain.cancelScheduledValues(releaseAt);
     voice.gain.gain.setTargetAtTime(0, releaseAt, tail / 4);
-    voice.source.stop(releaseAt + tail + .02);
+    voice.source.stop(voice.stopAt);
     if (this.leads.get(voice.id) === voice) this.leads.delete(voice.id);
   }
 
-  silence(id) {
+  silence(id, effectsOnly = false) {
     for (const voice of this.voices) {
       if (id !== undefined && voice.id !== id) continue;
+      if (effectsOnly && !voice.effect) continue;
       if (voice.started > this.context.currentTime) {
         voice.source.stop(this.context.currentTime);
       } else {
-        if (voice.effect) voice.released = false;
-        this.release(voice, .075);
+        this.release(voice, effectsOnly ? .36 : .075);
       }
     }
   }
 
-  note(id, kind, pitch, velocity, pan, sustained = false, delay = 0) {
+  note(id, kind, pitch, velocity, pan, sustained = false, delay = 0, articulation = '') {
     const ctx = this.context;
     if (ctx?.state !== 'running') return;
     const pitches = roots[kind];
@@ -235,21 +263,28 @@ export class Orchestra {
     }
     const gain = ctx.createGain();
     const filter = ctx.createBiquadFilter();
-    filter.frequency.value = 2000 + 9200 * velocity;
-    filter.Q.value = .22;
+    const echo = delay > 0;
+    const soft = articulation === 'wave' || articulation === 'circle';
+    filter.frequency.value = echo ? 1850 : soft ? 3300 : 2100 + 5700 * velocity;
+    filter.Q.value = .42;
     const position = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
     if (position.pan) position.pan.value = clamp(pan, -.65, .65);
     gain.gain.value = 0;
-    gain.gain.setTargetAtTime(velocity, now, bowed ? .036 : .002);
+    const attack = kind === 'kit' ? .002 : echo ? .042 : soft ? .029 :
+      articulation === 'flick' ? .004 : kind === 'cello' ? .027 : .009;
+    const level = trim[kind][index];
+    gain.gain.setTargetAtTime(velocity*level, now, attack);
     source.connect(filter).connect(gain).connect(position).connect(this.bus);
-    const voice = { id, source, root, gain, filter, kind, pitch, bowed, started:now };
+    const voice = { id, source, root, gain, filter, kind, pitch, bowed, level, position, started:now };
     source.onended = () => {
       this.voices.delete(voice);
       if (this.leads.get(id) === voice) this.leads.delete(id);
       for (const node of [source, gain, filter, position]) node.disconnect();
     };
     this.voices.add(voice);
-    source.start(now);
+    // The bowed recordings start very softly. Short gestures need the body
+    // of the same recording, with a fresh envelope to avoid a click.
+    source.start(now, kind === 'cello' ? (bowed ? .19 : .78) : 0);
     // Upgrade only after playback begins. A failed download leaves the local
     // buffer intact and never retries on every frame of a sustained gesture.
     if (this.compact.delete(key)) this.loadSample(key).catch(() => {});
@@ -262,25 +297,30 @@ export class Orchestra {
     const previous = this.leads.get(id);
     if (!gesture) {
       // A click can end in the same render quantum as its attack, especially on first use.
-      this.release(previous, .22, previous?.bowed ? .28 : .145);
+      this.release(previous, .39, previous?.bowed ? .22 : .145);
       return;
     }
     const { degree, force, openness } = gesture;
     const tones = harmony[this.bar].tones;
     const pitch = pitchFor(kind, tones[degree]);
-    const volume = (.24 + .42 * force) * (kind === 'cello' ? .65 : 1);
-    if (previous && previous.kind === kind && (previous.degree === degree || previous.bowed)) {
+    const volume = (.29 + .31 * force) * (kind === 'cello' ? .78 : 1);
+    const location = pan + clamp(gesture.x ?? 0,-1,1)*.16;
+    if (previous && previous.kind === kind &&
+        (previous.degree === degree || (previous.bowed && Math.abs(pitch-previous.root) <= 6))) {
       const now = this.context.currentTime;
-      if (previous.bowed) {
-        previous.source.playbackRate.setTargetAtTime(rateFor(pitch, previous.root), now, .048);
+      if (previous.bowed && previous.degree !== degree) {
+        previous.source.playbackRate.setTargetAtTime(rateFor(pitch, previous.root), now, .037);
       }
-      previous.gain.gain.setTargetAtTime(volume, now, .04);
-      previous.filter.frequency.setTargetAtTime(1700 + 8800 * openness, now, .06);
+      previous.gain.gain.setTargetAtTime(volume*previous.level, now, .078);
+      previous.filter.frequency.setTargetAtTime(1450 + 4900 * openness, now, .08);
+      previous.position.pan?.setTargetAtTime(location,now,.1);
       previous.degree = degree;
+      previous.pitch = pitch;
       return;
     }
-    if (previous) this.release(previous, .32);
-    const voice = this.note(id, kind, pitch, volume, pan, true);
+    this.silence(id,true);
+    if (previous) this.release(previous, .47);
+    const voice = this.note(id, kind, pitch, volume, location, true);
     if (voice) {
       voice.degree = degree;
       this.leads.set(id, voice);
@@ -290,7 +330,8 @@ export class Orchestra {
   preview(kind) {
     const pitch = harmony[this.bar].tones[2];
     const note = kind === 'kit' ? 1 : pitchFor(kind, pitch);
-    const voice = this.note('preview', kind, note, .8, 0);
+    this.silence('preview');
+    const voice = this.note('preview', kind, note, .62, 0);
     if (!voice) throw new Error('试音未能启动，请再点一次「试音」。');
     this.release(voice, .32, .78);
   }
@@ -301,9 +342,10 @@ export class Orchestra {
     const kit = kind === 'kit';
     const tones = harmony[this.bar].tones;
     const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
-    const volume = (.44 + .37*power)*(kind==='cello' ? .77 : 1);
+    const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
+    this.silence(id,true);
     const play = (level,side,delay=0) => {
-      const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay);
+      const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay,type);
       if (voice) voice.effect = true;
       return voice;
     };
@@ -313,30 +355,46 @@ export class Orchestra {
       const rate = voice.source.playbackRate;
       const start = voice.started;
       const target = rateFor(pitch,voice.root);
-      const from = tones[degree-direction] ?? (tones[degree]-12*direction);
-      const ratio = kit ? 2**(-direction*.65) : rateFor(from,tones[degree]);
+      // A small bend into the selected note, including at both outer bands.
+      const ratio = 2**(-direction*(kit ? .29 : (.8 + .9*power)/12));
       rate.setValueAtTime(target*ratio,start);
-      rate.exponentialRampToValueAtTime(target,start+(kit ? .116 : .29));
-      this.release(voice,.34,.42);
+      rate.exponentialRampToValueAtTime(target,start+(kit ? .116 : .24));
+      this.release(voice,.75,.44);
     } else if (type === 'circle') {
-      play(volume*.54,-direction*.56,.155);
-      play(volume*.28,direction*.56,.31);
+      this.release(voice,.72,.39);
+      const first = play(volume*.33,-direction*.56,.155);
+      const second = play(volume*.15,direction*.56,.31);
+      if (first) this.release(first,.59,.28);
+      if (second) this.release(second,.59,.28);
     } else {
-      voice.filter.frequency.value = 13500;
-      this.release(voice,.066,.086);
+      voice.filter.frequency.value = 7200;
+      this.release(voice,.19,.09);
     }
   }
 
   accent(id, kind, part, power, pan = 0, side = 0) {
     const tones = harmony[this.bar].tones;
     const force = clamp(power, .1, 1);
+    // One landing can produce a foot, arm and torso event together. Merge
+    // only near-simultaneous attacks on the same player's same sample.
+    const hit = (pitch,level) => {
+      if (this.context) {
+        const now = this.context.currentTime;
+        for (const v of this.voices) {
+          if (v.id === id && v.kind === kind && v.pitch === pitch &&
+              v.started <= now && now-v.started < .075) return;
+        }
+      }
+      return this.note(id, kind, pitch, level, pan);
+    };
     if (kind === 'kit') {
-      if (part === 'arm' || part === 'foot') this.note(id, kind, side ? 1 : 0, .32 + .58 * force, pan);
-      else if (part === 'head') this.note(id, kind, 2, .36 * force, pan);
-      else if (part === 'core') this.note(id, kind, 0, .28 + .46 * force, pan);
+      if (part === 'arm' || part === 'foot') hit(side ? 1 : 0, .32 + .58 * force);
+      else if (part === 'head') hit(2, .36 * force);
+      else if (part === 'core') hit(0, .28 + .46 * force);
     } else if (part === 'head' || part === 'core') {
       const high = part === 'head';
-      this.note(id, kind, pitchFor(kind, tones[high ? 4 : 0]), high ? .09 + .17 * force : .28 + .46 * force, pan);
+      const voice = hit(pitchFor(kind, tones[high ? 4 : 0]), high ? .08 + .13 * force : .17 + .22 * force);
+      if (voice?.source) this.release(voice,.52,high ? .15 : .24);
     }
   }
 }

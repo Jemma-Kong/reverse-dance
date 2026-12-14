@@ -1,3 +1,5 @@
+import { PitchGate } from './phrasing.mjs';
+
 // Store each arrangement separately for the lifetime of the page.
 const melodic = ['harp', 'cello', 'piano', 'marimba', 'bass'];
 
@@ -6,7 +8,7 @@ export function makeBand(count) {
   const kinds = count === 1 ? ['harp'] : [...melodic.slice(0, count - 1), 'kit'];
   return kinds.map((kind, id) => ({
     id, kind, muted:false, enabled:{arm:true, foot:true, core:true, head:true},
-    lastNote:null, activity:{}, state:'待入镜',
+    lastNote:null, phrase:new PitchGate(), activity:{}, state:'待入镜',
   }));
 }
 
@@ -19,7 +21,7 @@ export function setInstrument(band, player, kind) {
 }
 
 const melodyParts = {
-  arm: ['手臂', '抬手选音，放下收音', 'A S D F G'],
+  arm: ['手臂', '抬手即响，换高度后稍停换音', 'A S D F G'],
   core: ['躯干', '下沉奏出低音', 'L'],
   head: ['头部', '点头奏出高音', 'H'],
 };

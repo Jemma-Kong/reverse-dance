@@ -189,12 +189,23 @@ export class BodyController {
           this.readyAt[side] = null;
         }
       }
+    } else if (this.lastArm && time-this.lastArm.time <= 125 &&
+               !visible(wrists[this.lastArm.side])) {
+      // A sleeve or the other hand can hide the lead wrist briefly. Keep
+      // the existing note, without feeding guessed points to HandPath.
+      arm = {...this.lastArm.gesture, occluded:true};
     } else if (raised.length) {
       const high = raised[0];
-      const height = this.handFilter.sample((shoulders.y - high.y) / scale, time);
+      const rawHeight = (shoulders.y - high.y) / scale;
+      const height = this.handFilter.sample(rawHeight, time);
       const position = (height + .48) / .32;
       if (height < -.58) this.degree = null;
-      else if (height > -.44 && this.degree === null) this.degree = Math.max(0, Math.min(4, Math.floor(position)));
+      else if (height > -.44 && this.degree === null) {
+        // A fast lift can already be at shoulder level while the filter is
+        // still crossing the lowest band. Start on the observed wrist.
+        this.degree = Math.max(0, Math.min(4, Math.floor((rawHeight+.48)/.32)));
+        this.changeTime = time;
+      }
       if (this.degree !== null) {
         const lastChange = time - (this.changeTime ?? -Infinity);
         const outside = position < this.degree - .15 || position > this.degree + 1.15;
@@ -205,13 +216,16 @@ export class BodyController {
         const openness = clip(Math.abs(high.x-shoulders.x)*aspect/scale / 1.15);
         arm = {
           degree:this.degree,
+          x:(shoulders.x-high.x)*aspect/scale, y:height,
           force:clip(.18 + .67*openness + Math.abs(this.handFilter.velocity)*.055),
           openness,
         };
+        this.lastArm = {gesture:arm, side:wrists.indexOf(high), time};
       }
     } else {
       this.degree = null;
     }
+    if (!arm) this.lastArm = null;
 
     // A nod moves the nose relative to the shoulders. A dip moves the pelvis.
     if (visible(points[0])) {

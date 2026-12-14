@@ -1,8 +1,8 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=10';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=11';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
-import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
+import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=6';
 import { createVision } from './vision.mjs?v=8';
 import { JointTracker } from './flow.mjs?v=3';
 
@@ -103,6 +103,7 @@ ui.testSound.onclick = async () => {
 
 function stopPlayer(player) {
   sound.silence(player.id);
+  player.phrase.reset();
   player.effect = null;
   player.lastNote = null;
   player.activity = {};
@@ -163,7 +164,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '抬手选音高，在胸前画波浪、画圈或向侧面甩手。放下手臂收音。');
+    '抬手即响，换个高度稍停就能换音。试试慢慢做 Wave，放下手臂收音。');
 }
 
 function choose(id) {
@@ -212,6 +213,8 @@ function choose(id) {
 }
 
 function renderPlayers() {
+  const updateMix = () => sound.setPlayers(players.filter(p=>!p.muted).length);
+  updateMix();
   ui.players.replaceChildren();
   for (const player of players) {
     const row = player.row = document.createElement('div');
@@ -253,6 +256,7 @@ function renderPlayers() {
     muteButton();
     mute.onclick = () => {
       player.muted = !player.muted;
+      updateMix();
       stopPlayer(player);
       muteButton();
       audioStatus(player.muted ? '舞者 '+(player.id+1)+' 已静音。' : '',player.muted);
@@ -289,6 +293,7 @@ function flash(player,key,description) {
 }
 
 function endArm(player) {
+  player.phrase.reset();
   if (player.lastNote === null) return;
   sound.arm(player.id, player.kind, null);
   player.lastNote = null;
@@ -302,6 +307,11 @@ function playTrajectory(player,action) {
     (direction<0 ? '↻ 画圈' : '↺ 画圈') : (direction>0 ? '甩手 →' : '← 甩手');
   const now = performance.now();
   player.effect = {type,label,until:now+690,hold:now+({wave:310,circle:245,flick:125})[type]};
+  if (player.kind !== 'kit' && (session || manual?.player === player)) {
+    player.phrase.articulate(action,now);
+    player.lastNote = action.degree;
+    stage.highlight(player.id,action.degree);
+  }
   sound.arm(player.id,player.kind,null);
   sound.trajectory(player.id,player.kind,action,pan(player.id));
   flash(player,'arm',label);
@@ -328,14 +338,18 @@ function moveArm(player, gesture) {
     endArm(player);
     return;
   }
-  const changed = player.lastNote !== gesture.degree;
-  if (player.effect?.hold > performance.now() && session) return;
+  // A key press is already a deliberate note. Only continuous input needs
+  // settling, and its dynamics still reach the sampler on every frame.
+  const now = performance.now();
+  const degree = gesture.x == null ? gesture.degree : player.phrase.update(gesture,now);
+  if (degree === null) return;
+  const changed = player.lastNote !== degree || player.phrase.lastAttack === now;
   // Do not replay a decayed piano or harp sample merely because the hand is still up.
   if (changed || sound.leads.has(player.id)) {
-    sound.arm(player.id,player.kind,gesture,pan(player.id));
+    sound.arm(player.id,player.kind,{...gesture,degree},pan(player.id));
   }
-  player.lastNote = gesture.degree;
-  if (changed) stage.highlight(player.id,gesture.degree);
+  player.lastNote = degree;
+  if (changed) stage.highlight(player.id,degree);
   flash(player,'arm', '手臂');
 }
 
@@ -391,7 +405,10 @@ function endManual(released = false) {
     manual.released = true;
     return;
   }
-  if (manual) endArm(manual.player);
+  if (manual) {
+    cancelAnimationFrame(manual.frame);
+    endArm(manual.player);
+  }
   manual = undefined;
 }
 
@@ -403,7 +420,13 @@ async function playManual(gesture, key) {
     await sound.start([action.player.kind]);
     if (manual === action) {
       action.ready = true;
-      moveArm(action.player, action.gesture);
+      const play = () => {
+        if (manual !== action) return;
+        moveArm(action.player,action.gesture);
+        if (action.player.phrase.pending) action.frame = requestAnimationFrame(play);
+      };
+      action.play = play;
+      play();
       if (action.released) endManual();
     }
   } catch (error) {
@@ -414,7 +437,7 @@ async function playManual(gesture, key) {
 ui.strings.onpointerdown = event => {
   if (session || players[selected].kind === 'kit' || event.button !== 0) return;
   ui.strings.setPointerCapture(event.pointerId);
-  playManual(stage.gesture(event),event.pointerId);
+  playManual({...stage.gesture(event),...stage.pointer(event)},event.pointerId);
   if (manual) {
     manual.path = new HandPath();
     manual.path.update(stage.pointer(event),event.timeStamp);
@@ -422,11 +445,13 @@ ui.strings.onpointerdown = event => {
 };
 ui.strings.onpointermove = event => {
   if (manual?.key !== event.pointerId) return;
-  manual.gesture = stage.gesture(event);
-  const action = manual.path?.update(stage.pointer(event),event.timeStamp);
+  const point = stage.pointer(event);
+  manual.gesture = {...stage.gesture(event),...point};
+  const action = manual.path?.update(point,event.timeStamp);
   if (manual.ready) {
+    cancelAnimationFrame(manual.frame);
     if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
-    else moveArm(manual.player,manual.gesture);
+    else manual.play();
   }
 };
 ui.strings.onpointerup = event => {

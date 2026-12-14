@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { HandPath } from '../trajectory.mjs';
 import { describe, BodyController } from '../motion.mjs';
 import { Orchestra, instruments, harmony } from '../audio.mjs';
+import { PitchGate } from '../phrasing.mjs';
 
 const clamp = x => Math.max(0,Math.min(1,x));
 const tau = 2*Math.PI;
@@ -75,6 +76,69 @@ for(let t=0;t<1500;t+=40) {
 }
 assert.deepEqual(hits,[[['circle',0]],[['wave',1]]]);
 
+// Gesture recognition stays live while intermediate height bands are skipped.
+// The same wrist trace is used for the offline Web Audio listening comparison.
+function dance(t) {
+  const point = t<1600 ? shape('wave',(t-200)/1050) :
+    t<3250 ? shape('circle',(t-1870)/1100) : shape('flick',(t-3500)/155);
+  if (t<120 || (t>=1470 && t<1730) || (t>=3060 && t<3360) || t>=4080) point.y=-.86;
+  return skeleton(point,0,.24,1,0);
+}
+const body = new BodyController(dance(0)), gate = new PitchGate();
+const onsets = [], actions = [];
+for (let t=0;t<4800;t+=40) {
+  const {arm,trajectory} = body.update(dance(t),t);
+  if (trajectory) {
+    actions.push([t,trajectory.type]);
+    gate.articulate(trajectory,t);
+  } else if (arm) {
+    const degree = gate.update(arm,t);
+    if (degree !== null && gate.lastAttack === t) onsets.push(t);
+  } else gate.reset();
+}
+assert.deepEqual(actions,[[880,'wave'],[2800,'circle'],[3760,'flick']]);
+assert.deepEqual(onsets,[120,1760,3360]);
+
+for (const step of [33,50,80,100,125]) {
+  const pitch = new PitchGate();
+  const hand = degree => ({x:.2, y:degree*.32-.32, degree});
+  assert.equal(pitch.update(hand(0),0),0);
+  for (let i=1;i<=4;i++) assert.equal(pitch.update(hand(i),i*step),0);
+  const landed = 4*step+Math.ceil(Math.max(130,290-4*step)/step)*step;
+  assert.equal(pitch.update(hand(4),landed),4);
+  pitch.articulate({type:'wave',degree:3},1100);
+  for (let t=1100+step;t<2000;t+=step) assert.equal(pitch.update(hand(2),t),null);
+  assert.equal(pitch.update(hand(3),2050),null);
+  assert.equal(pitch.update(hand(3),2220),3);
+  pitch.reset();
+  assert.equal(pitch.update(hand(3),2230),3);
+}
+
+const shown = dance(3360), hidden = dance(3360);
+hidden.points[15].visibility=0;
+const tracked = new BodyController(shown);
+assert(tracked.update(shown,0).arm);
+assert.equal(tracked.update(hidden,90).arm.occluded,true);
+assert.equal(tracked.update(hidden,160).arm,null);
+const pending = new PitchGate();
+pending.update({x:0,y:0,degree:0},0);
+pending.update({x:0,y:.3,degree:1},200);
+assert.equal(pending.update({occluded:true},350),null);
+assert.equal(pending.update({x:0,y:.3,degree:1},390),0);
+
+const drum = new Orchestra();
+drum.context = {currentTime:1};
+drum.note = (id,kind,pitch) => drum.voices.add({id,kind,pitch,started:drum.context.currentTime});
+drum.accent(0,'kit','foot',.8);
+drum.context.currentTime=1.045;
+drum.accent(0,'kit','core',.8);
+assert.equal(drum.voices.size,1);
+drum.accent(0,'kit','arm',.8,0,1);
+drum.accent(1,'kit','arm',.8);
+drum.context.currentTime=1.09;
+drum.accent(0,'kit','arm',.8);
+assert.equal(drum.voices.size,4);
+
 // Check the Web Audio automation, including both stereo directions on the same pitch.
 for(const kind of Object.keys(instruments)){
   const audio=new Orchestra(), calls=[];
@@ -93,10 +157,19 @@ for(const kind of Object.keys(instruments)){
   };
   play('wave');
   assert(calls[0].from<calls[0].to);
+  if (kind!=='kit') {
+    for (const [degree,direction] of [[0,1],[4,-1]]) {
+      audio.trajectory(4,kind,{type:'wave',direction,power:1,degree},0);
+      const {from,to}=calls.at(-1);
+      const bend=12*Math.log2(to/from)*direction;
+      assert(bend>0 && bend<1.71);
+    }
+  }
   play('circle');
   assert.deepEqual(calls.map(c=>c.delay),[0,.155,.31]);
   assert(calls.every(c=>c.pitch===calls[0].pitch));
   assert(calls[1].pan<0 && calls[2].pan>0 && calls[0].gain>calls[1].gain && calls[1].gain>calls[2].gain);
+  assert(calls[1].gain<=calls[0].gain*.35 && calls[2].gain<=calls[0].gain*.16);
   play('circle',-1);
   assert(calls[1].pan>0 && calls[2].pan<0);
   play('flick');
