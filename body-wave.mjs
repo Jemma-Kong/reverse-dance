@@ -28,6 +28,20 @@ export function frontPose({points:p,aspect,scale,hipsVisible}, visible) {
 export class FrontWave {
   constructor() { this.reset(); }
 
+  // Report the current movement while it is happening. Only update() can
+  // confirm the whole sequence, so a partial roll never counts as a hit.
+  motion() {
+    if (!this.stage) return null;
+    const f=this.filtered, b=this.rest;
+    const head=f.head-b.head, chest=f.chest-b.chest;
+    const hip=f.hip===null ? -chest : f.hip-b.hip-this.hipStart;
+    // The chest starts retreating before the hips arrive. Keep its high
+    // point so that a pause does not drag the pitch back down by itself.
+    const amount=this.stage===1 ? head : this.chestPeak;
+    return {type:'wave',variant:'front',part:'core',direction:1,phase:this.stage,
+      power:clamp(amount/.24), follow:this.stage===1 ? 0 : clamp(hip/.14), started:this.start};
+  }
+
   reset() {
     this.last = -Infinity;
     this.until = -Infinity;
@@ -45,6 +59,7 @@ export class FrontWave {
       this.rest = {...sample};
       this.filtered = {...sample};
       this.stage = 0;
+      this.armed = true;
       this.ready = time+130;
       return null;
     }
@@ -61,8 +76,13 @@ export class FrontWave {
       this.ready = time+160;
     }
     if (!this.stage) {
-      if (time>=this.ready && head>.075 &&
+      // A held extension and the rebound from a backwards roll must not
+      // start new voices. Re-arm after returning close to neutral.
+      if (head<-.09 || chest<-.1) this.armed=false;
+      if (Math.abs(head)<.04 && Math.abs(chest)<.055) this.armed=true;
+      if (this.armed && time>=this.ready && head>.075 &&
           Math.abs(chest)<.085 && (hip===null || Math.abs(hip)<.095)) {
+        this.armed = false;
         this.stage = 1;
         this.start = this.changed = time;
         this.initialChest = chest;
@@ -95,6 +115,7 @@ export class FrontWave {
     if (time-this.changed<70 || time-this.start<205 || !caughtUp ||
         this.chestPeak-chest<.085 || head>this.headPeak-.035) return null;
     this.stage = 0;
+    this.armed = true;
     const power = clamp(.22+1.25*(this.headPeak+this.chestPeak+Math.max(0,hip ?? -chest)));
     return {type:'wave',variant:'front',part:'core',direction:1,power,duration:time-this.start};
   }
@@ -115,6 +136,16 @@ export function sidePose({points:p,aspect,scale,hipsVisible,shoulders,hips}, vis
 export class SideWave {
   constructor() { this.reset(); }
 
+  motion() {
+    if (!this.stage) return null;
+    const f=this.filtered, b=this.rest, d=this.direction;
+    const amount=this.stage===1 ? f.head-b.head : f.shoulder-b.shoulder;
+    const returned=this.leanPeak-d*(f.lean-b.lean);
+    return {type:'wave',variant:'side',part:'core',direction:d,phase:this.stage,
+      power:clamp(d*amount/.2),follow:clamp(Math.max(returned,d*(f.hip-b.hip))/.19),
+      started:this.start};
+  }
+
   reset() {
     this.last = this.until = -Infinity;
     this.stage = 0;
@@ -131,6 +162,7 @@ export class SideWave {
       this.filtered = {...sample};
       this.ready = time+130;
       this.stage = 0;
+      this.armed = true;
       return null;
     }
     const f = this.filtered, base = this.rest;
@@ -145,8 +177,10 @@ export class SideWave {
     const head = d*(f.head-base.head), lean = d*(f.lean-base.lean);
     const shoulder = d*(f.shoulder-base.shoulder), hip = d*(f.hip-base.hip);
     if (!this.stage) {
-      if (time>=this.ready && head>.09 && lean>-.035 &&
+      if (head<.05) this.armed=true;
+      if (this.armed && time>=this.ready && head>.09 && lean>-.035 &&
           (lean>.04 || head>.145) && shoulder<.065) {
+        this.armed = false;
         this.stage = 1;
         this.direction = d;
         this.start = this.changed = time;
@@ -175,6 +209,7 @@ export class SideWave {
     const hipLift = hip>.055 && hip-this.hipStart>.04;
     if (time-this.changed<60 || time-this.start<205 || head>.095 || !(returnToCenter || hipLift)) return null;
     this.stage = 0;
+    this.armed = true;
     const power = clamp(.26+1.35*(this.headPeak+this.leanPeak+Math.max(0,hip)));
     return {type:'wave',variant:'side',part:'core',direction:d,power,duration:time-this.start};
   }

@@ -41,24 +41,34 @@ for (const data of [bank,null]) {
         const voice=sound.waves.get(1);
         const src=voice.source;
         assert.equal(src.loop,true);
-        assert(duration>=2.95 && duration<=3.7);
+        assert(variant ? duration>2.5 && duration<2.7 : duration>=2.95 && duration<=3.7);
         assert(src.loopStart>0 && src.loopStart<src.loopEnd);
         assert.equal(src.loopEnd,src.buffer.length/src.buffer.sampleRate);
         const samples=src.buffer.getChannelData(0);
         assert(samples.every(Number.isFinite));
         assert(samples.some(x=>Math.abs(x)>.02));
-        assert.equal(voice.wave.valleys.length,3);
-        const originalEnd=src.end;
-        ctx.currentTime=.46;
-        sound.trajectory(1,kind,action);
-        assert.equal(sound.waves.get(1),voice);
-        assert(src.end>originalEnd);
-        const extended=src.end;
-        // Ten quick detections must not queue ten extra envelopes.
-        for(let i=0;i<10;i++) {
-          ctx.currentTime+=.012;
+        if (variant) {
+          // Button previews demonstrate all three stages without a camera.
+          const rates=src.playbackRate.events.map(([,value])=>value);
+          assert.equal(rates.length,5);
+          assert(rates[0]<rates[1] && rates[1]<rates[2]);
+          assert(rates[2]>rates[3] && rates[3]>rates[4]);
+          assert.equal(rates[0],rates.at(-1));
+          assert.equal(src.end,duration);
+        } else {
+          assert.equal(voice.wave.valleys.length,3);
+          const originalEnd=src.end;
+          ctx.currentTime=.46;
           sound.trajectory(1,kind,action);
-          assert.equal(src.end,extended);
+          assert.equal(sound.waves.get(1),voice);
+          assert(src.end>originalEnd);
+          const extended=src.end;
+          // Ten quick detections must not queue ten extra envelopes.
+          for(let i=0;i<10;i++) {
+            ctx.currentTime+=.012;
+            sound.trajectory(1,kind,action);
+            assert.equal(src.end,extended);
+          }
         }
         assert.equal(sound.voices.size,1);
         const events=voice.gain.gain.events;
@@ -87,4 +97,4 @@ for (const data of [bank,null]) {
   assert.equal(sound.waves.size,0);
   assert(second.stopAt<1.2);
 }
-console.log('Three swells, seamless renewal, finite release, switching and per-player cancellation passed on both sample banks.');
+console.log('Body slides, hand swells, seamless renewal, finite release, switching and per-player cancellation passed on both sample banks.');

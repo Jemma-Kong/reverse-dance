@@ -1,4 +1,5 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=13';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=14';
+import { rollPreview } from './wave-sound.mjs';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
@@ -164,7 +165,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '前 Wave 让头、胸、胯依次前推。侧 Wave 先侧倾，再把头回正、提肩。手臂可单独演奏。');
+    '前 Wave 先探头起音，胸前送时上滑，胯跟上时回落。侧 Wave 先侧倾，再回头、提肩、回正。');
 }
 
 function choose(id) {
@@ -318,6 +319,7 @@ function playTrajectory(player,action) {
     (direction<0 ? '↻ 画圈' : '↺ 画圈') : (direction>0 ? '甩手 →' : '← 甩手');
   const now = performance.now();
   player.effect = {shape:variant || type,part,label,until:now+850,hold:now+({wave:310,circle:245,flick:125})[type]};
+  if (variant) player.effect.previewAt = now;
   if (player.kind !== 'kit' && player.enabled.arm && (session || manual?.player === player)) {
     player.phrase.articulate(action,now);
     player.lastNote = action.degree;
@@ -377,10 +379,58 @@ function trigger(player, part, power = .75, side = 0) {
   flash(player,part,player.kind === 'kit' ? label : info[0]);
 }
 
+// The pose detector may also send a confirmed trajectory on the final
+// frame. Consume that frame once here, never replay the button preview.
+function playMotion(player,result) {
+  const {id,kind}=player;
+  const wave=result.waveMotion;
+  if (wave && player.enabled.core && !player.muted) {
+    const now=performance.now();
+    const first=player.effect?.start!==wave.started || player.effect?.shape!==wave.variant;
+    if (first) {
+      const degree=player.lastNote ?? wave.degree;
+      player.effect={shape:wave.variant,part:'core',start:wave.started,degree};
+    }
+    const effect=player.effect;
+    const action={...wave,degree:effect.degree};
+    const tail=sound.followRoll(id,kind,action,pan(id));
+    if (player.enabled.arm && kind!=='kit') {
+      player.phrase.articulate(action,now);
+      if (first) {
+        player.lastNote=action.degree;
+        stage.highlight(id,action.degree);
+      }
+    }
+    const front=wave.variant==='front';
+    effect.phase=wave.phase;
+    effect.label=front ? ['','前 Wave · 头起音','前 Wave · 胸上滑','前 Wave · 胯回落'][wave.phase] :
+      ['','侧 Wave · 侧倾','侧 Wave · 提肩',wave.direction>0 ? '侧 Wave →' : '← 侧 Wave'][wave.phase];
+    effect.until=now+1000*(tail ?? .3);
+    effect.hold=now+230;
+    flash(player,'core',effect.label);
+    return;
+  }
+  if (player.effect?.phase<3) {
+    sound.followRoll(id,kind,null);
+    delete player.activity.core;
+    player.effect=null;
+  }
+  if (result.trajectory) playTrajectory(player,result.trajectory);
+  else if (kind!=='kit') moveArm(player,result.arm);
+}
+
 setInterval(() => {
   const now = performance.now();
   for (const button of ui.gestures.children) {
-    button.classList.toggle('active', players.some(p=>p.effect?.until>now && p.effect.shape===button.dataset.shape));
+    const matches=p=>p.effect?.until>now && p.effect.shape===button.dataset.shape;
+    const player=matches(players[selected]) ? players[selected] : players.find(matches);
+    button.classList.toggle('active', !!player);
+    const effect=player?.effect;
+    const phase=effect?.previewAt==null ? effect?.phase :
+      rollPreview.reduce((current,p)=>now-effect.previewAt>=p.at*1000 ? p.phase : current,1);
+    for (const step of button.querySelectorAll('[data-phase]')) {
+      step.classList.toggle('sounding',Number(step.dataset.phase)===phase);
+    }
   }
   for (const player of players) {
     const active = Object.entries(player.activity).filter(([,a]) => a.until > now);
@@ -620,8 +670,7 @@ function updateLive(landmarks, time) {
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
     if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
-    if (result.trajectory) playTrajectory(player,result.trajectory);
-    else if (!isDrummer) moveArm(player,result.arm);
+    playMotion(player,result);
     for (const event of result.events) {
       if (event.part==='arm' && player.effect?.hold>time) continue;
       trigger(player,event.part,event.power,event.side);

@@ -104,6 +104,8 @@ kbd { font:500 13px/1 "Segoe UI",sans-serif; color:#e3e2ea; border:1px solid #ff
 #gestures [data-shape=flick] { --accent:#ffbf89 }
 #gestures svg { width:36px; height:30px; color:var(--accent); stroke-width:2.5 }
 #gestures small { display:block; margin-top:3px }
+#gestures [data-phase] { font-weight:500 }
+#gestures .sounding { color:var(--accent); font-weight:750; text-decoration:underline; text-underline-offset:3px }
 #gestures button:hover { border-color:var(--accent) }
 #gestures button.active,#gestures button:active { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,#191a20); color:var(--accent) }
 @media(max-width:1050px) {

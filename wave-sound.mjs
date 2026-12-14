@@ -51,51 +51,70 @@ export function waveLoop(context,buffer,kind,root) {
   return loop;
 }
 
-// Three connected swells on the same pitch from BWV 846. A repeated
-// gesture renews the envelope at the next trough, without a second attack.
+// Only the hand gesture uses a decaying echo of the original movement.
+// Body rolls are driven by pose samples below, never by these scheduled peaks.
 export function shapeWave(voice,action,volume,pan,from) {
-  const {variant,direction,power,duration=750}=action;
-  const side=variant==='side', front=variant==='front', kit=voice.kind==='kit';
-  const span=clamp((front ? 1.04 : side ? .94 : .81)*Math.sqrt(duration/750),.75,1.22);
+  const {direction,power,duration=750}=action;
+  const kit=voice.kind==='kit';
+  const span=clamp(.81*Math.sqrt(duration/750),.75,1.22);
   const start=from ?? voice.started;
   const rate=voice.source.playbackRate, gain=voice.gain.gain;
-  const filter=voice.filter.frequency, position=voice.position.pan;
+  const filter=voice.filter.frequency;
   const target=2**((voice.pitch-voice.root)/12);
   const bend=2**(-direction*(kit ? .18 : (.8+.9*power)/12));
   const level=volume*voice.level;
-  const low=kit ? 3300 : side ? 1200 : 980;
-  const high=kit ? 8800 : side ? 6400 : front ? 5500 : 4800;
-  const edge=offset=>clamp(pan+direction*offset,-.82,.82);
+  const low=kit ? 3300 : 980, high=kit ? 8800 : 4800;
   if (from!=null) {
-    // Preserve every ramp up to and including the joining valley.
-    for (const p of [rate,gain,filter,position]) p?.cancelScheduledValues(start+.0001);
+    for (const p of [rate,gain,filter]) p.cancelScheduledValues(start+.0001);
   } else {
     gain.cancelScheduledValues(start);
     gain.setValueAtTime(0,start);
     gain.linearRampToValueAtTime(level*.39,start+.053);
-    rate.setValueAtTime(side ? target : target*bend,start);
+    rate.setValueAtTime(target*bend,start);
     filter.setValueAtTime(low,start);
-    if (side) position?.setValueAtTime(edge(-.42),start);
   }
   const valleys=[];
   for (let i=0;i<3;i++) {
-    const crest=start+span*(i+(front ? .46 : .37));
-    const valley=start+span*(i+1);
+    const crest=start+span*(i+.37), valley=start+span*(i+1);
     const strength=[1,.82,.64][i];
     gain.linearRampToValueAtTime(level*strength,crest);
     gain.linearRampToValueAtTime(level*strength*.31,valley);
     filter.exponentialRampToValueAtTime(high*strength,crest);
     filter.exponentialRampToValueAtTime(low,valley);
-    if (side) {
-      position?.linearRampToValueAtTime(edge(.68*strength),crest);
-      position?.linearRampToValueAtTime(edge(-.42*strength),valley);
-    } else {
-      rate.exponentialRampToValueAtTime(target,crest);
-      rate.exponentialRampToValueAtTime(i===2 ? target : target*bend**(.65*strength),valley);
-    }
+    rate.exponentialRampToValueAtTime(target,crest);
+    rate.exponentialRampToValueAtTime(i===2 ? target : target*bend**(.65*strength),valley);
     valleys.push(valley);
   }
-  // Several quick detections before the next valley must not queue more time.
-  voice.wave={variant,valleys:from==null ? valleys : [from,...valleys]};
+  voice.wave={valleys:from==null ? valleys : [from,...valleys]};
   return valleys[2];
 }
+
+// The nose starts the actual sample, the chest raises it and the hips
+// resolve it. Only the preview supplies future frames. Live control never
+// predicts a later phase or schedules a second note.
+export function shapeRoll(voice,frame,pan,at) {
+  const {phase,variant,direction,power,follow}=frame;
+  const side=variant==='side', kit=voice.kind==='kit';
+  const base=2**((voice.pitch-voice.root)/12);
+  const lift=phase===2 ? (.48+.52*power)*(1-.52*follow) : 0;
+  const level=phase===1 ? .14+.16*power : phase===2 ? .36+.24*power : .29;
+  const glide=phase===3 ? .115 : .052;
+  const set=(param,value,smoothing)=>{
+    if (!param) return;
+    param.cancelScheduledValues(at);
+    param.setTargetAtTime(value,at,smoothing);
+  };
+  set(voice.source.playbackRate,base*2**((side ? .7 : 2.65)*lift/12),glide);
+  set(voice.gain.gain,voice.level*level*(voice.kind==='cello' ? .85 : 1),.047);
+  set(voice.filter.frequency,(kit ? 3900 : 1250)+lift*5200,glide);
+  const sweep=phase===1 ? -.32 : phase===2 ? .69-.21*follow : 0;
+  set(voice.position.pan,clamp(pan+(side ? direction*sweep : 0),-.85,.85),.085);
+}
+
+export const rollPreview = [
+  {at:0, phase:1, power:.65, follow:0},
+  {at:.49, phase:2, power:.38, follow:0},
+  {at:.76, phase:2, power:1, follow:0},
+  {at:1.16, phase:2, power:.9, follow:.35},
+  {at:1.38, phase:3, power:.7, follow:1},
+];

@@ -167,6 +167,10 @@ export class BodyController {
     const front = this.front.update(bodyOn ? frontPose(pose,visible) : null,time);
     const sideWave = this.sideWave.update(bodyOn ? sidePose(pose,visible) : null,time);
     const bodyWave = sideWave || front;
+    const leading = this.sideWave.stage > this.front.stage ? this.sideWave : this.front;
+    const waveMotion = bodyWave ? {...bodyWave,phase:3,follow:1,started:time-bodyWave.duration} :
+      leading.motion();
+    if (waveMotion) waveMotion.degree = enabled.arm === false ? 2 : this.degree ?? 2;
     if (bodyWave) {
       // One gesture can move both shoulders and wrists. Do not repeat it
       // on another axis or count the trailing motion as a wrist flourish.
@@ -283,13 +287,14 @@ export class BodyController {
     const bothUp = !drummer && raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
     if (!bothUp || dt > 340) this.bothSince = undefined;
     if (bothUp) this.bothSince ??= time;
-    const change = bothUp && time-this.bothSince > 730 && !this.didChange;
+    const change = !rolling && bothUp && time-this.bothSince > 730 && !this.didChange;
     if (change) this.didChange = true;
     if (!bothUp) this.didChange = false;
     this.lastFrame = time;
-    const waveHint = this.sideWave.stage ? (this.sideWave.stage===1 ? '侧 Wave · 头回正，提肩' : '侧 Wave · 上身回正') :
-      this.front.stage ? (this.front.stage===1 ? '前 Wave · 胸往前' : '前 Wave · 胯跟上') : '';
-    return {arm, trajectory, events, change, waveHint, feetVisible:feet.some(Boolean)};
+    const waveHint = !leading.stage ? '' : leading===this.sideWave ?
+      (leading.stage===1 ? '侧 Wave · 头回正，提肩' : '侧 Wave · 上身回正') :
+      (leading.stage===1 ? '前 Wave · 胸往前' : '前 Wave · 胯跟上');
+    return {arm, trajectory, waveMotion, events, change, waveHint, feetVisible:feet.some(Boolean)};
   }
 
   resetWaves() {

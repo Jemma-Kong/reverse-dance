@@ -1,4 +1,4 @@
-import { waveLoop, shapeWave } from './wave-sound.mjs';
+import { waveLoop, shapeWave, shapeRoll, rollPreview } from './wave-sound.mjs';
 
 // Live, gesture-timed adaptation of Bach's BWV 846, Prelude, mm. 1–4.
 // Source: Franz Kroll, Bach-Gesellschaft XIV (1866), p. 1.
@@ -349,6 +349,40 @@ export class Orchestra {
     this.release(voice, .32, .78);
   }
 
+  // Live frames keep one source alive per dancer. Without a fresh frame
+  // an unfinished roll fades out, even if camera callbacks stop entirely.
+  followRoll(id,kind,frame,pan=0,preview=false) {
+    let voice=this.waves.get(id);
+    if (!frame) {
+      if (voice?.liveRoll && voice.phase<3) this.silence(id,true);
+      return;
+    }
+    const now=this.context.currentTime;
+    const pitch=kind==='kit' ? 2 : pitchFor(kind,harmony[this.bar].tones[frame.degree]);
+    const reuse=!preview && voice?.liveRoll && voice.kind===kind && voice.variant===frame.variant &&
+      voice.stopAt>now+.08 && (voice.phase!==3 || voice.pitch===pitch);
+    if (!reuse) {
+      this.arm(id,kind,null);
+      this.silence(id,true);
+      voice=this.note(id,kind,pitch,0,pan,false,0,'wave');
+      if (!voice) return;
+      voice.effect=true;
+      voice.liveRoll=!preview;
+      voice.variant=frame.variant;
+      this.waves.set(id,voice);
+    }
+    if (preview) {
+      for (const point of rollPreview) shapeRoll(voice,{...frame,...point},pan,now+point.at);
+    } else shapeRoll(voice,frame,pan,now);
+    voice.phase=preview ? 3 : frame.phase;
+    const finished=voice.phase===3;
+    const hold=finished ? .34 : .32;
+    const offset=preview ? rollPreview.at(-1).at : 0;
+    voice.stopAt=undefined;
+    this.release(voice,finished ? .83 : .29,now-voice.started+offset+hold);
+    return voice.stopAt-now;
+  }
+
   // Articulate one height-selected note from the current BWV 846 harmony.
   // Echoes repeat that same sample with decreasing gain and mirrored panning.
   trajectory(id, kind, action, pan = 0) {
@@ -357,10 +391,11 @@ export class Orchestra {
     const tones = harmony[this.bar].tones;
     const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
     const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
+    if (type==='wave' && variant) return this.followRoll(id,kind,action,pan,action.phase==null);
     if (type==='wave') {
       let voice = this.waves.get(id);
       const now = this.context?.currentTime ?? 0;
-      const join = voice?.kind===kind && voice.pitch===pitch && voice.wave.variant===variant
+      const join = voice?.wave && voice.kind===kind && voice.pitch===pitch
         ? voice.wave.valleys.find(t=>t>now+.015) : undefined;
       if (join===undefined) {
         this.silence(id,true);

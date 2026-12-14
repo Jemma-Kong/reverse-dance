@@ -121,34 +121,74 @@ for (let t=0;t<2000;t+=40) {
 }
 assert.deepEqual(dancers.map(d=>d.hits),[[['front',1]],[['side',1]],[['side',-1]]]);
 
-// One voice per wave, no automatic backing notes. Test both stereo directions
-// and the changing filter for devices with only one audio channel.
-for (const kind of Object.keys(instruments)) {
-  for (const [variant,direction] of [['front',1],['side',-1],['side',1]]) {
-    const sound=new Orchestra();
-    let count=0;
-    const param=()=>({values:[],cancelScheduledValues(){},setValueAtTime(v){this.values.push(v);},
-      exponentialRampToValueAtTime(v){this.values.push(v);},
-      linearRampToValueAtTime(v){this.values.push(v);}});
-    const pan=param(),frequency=param(),rate=param(),gain=param();
-    sound.note=(id,k,pitch)=>{
-      count++;
-      return {started:0,kind:k,pitch,level:1,root:pitch,gain:{gain},position:{pan},filter:{frequency},source:{playbackRate:rate}};
-    };
-    sound.release=()=>{};
-    sound.trajectory(0,kind,{type:'wave',variant,degree:2,direction,power:.7,duration:650},.3);
-    assert.equal(count,1);
-    assert.equal(frequency.values.length,7);
-    for (let i=1;i<=5;i+=2) {
-      assert(frequency.values[i]>frequency.values[i-1] && frequency.values[i]>frequency.values[i+1]);
-      assert(gain.values[i+1]>gain.values[i] && gain.values[i+1]>gain.values[i+2]);
+// Pass real pose frames through the live control path. Each camera frame
+// may change the current target, but only a button preview can predict it.
+function perform(kind,variant,options={}) {
+  const sound=new Orchestra(), notes=[], phases=[], times=[], bends=[];
+  sound.context={currentTime:0,state:'running'};
+  const param=()=>({cancelScheduledValues(){},setTargetAtTime(v,t){
+    this.value=v;
+    this.at=t;
+  }});
+  const pan=param(),frequency=param(),rate=param();
+  sound.note=(id,k,pitch)=>{
+    const voice={id,kind:k,pitch,root:pitch,level:1,started:sound.context.currentTime,
+      gain:{gain:param()},position:{pan},filter:{frequency},source:{playbackRate:rate,stop(t){this.end=t;}}};
+    sound.voices.add(voice);
+    notes.push(voice);
+    return voice;
+  };
+  const body=new BodyController(pose(variant,0,options));
+  for (let t=0;t<4000;t+=40) {
+    sound.context.currentTime=t/1000;
+    const input=pose(variant,Math.min(t,options.freezeAt ?? Infinity),options);
+    const {waveMotion:frame,trajectory}=body.update(input,t,kind==='kit');
+    sound.followRoll(0,kind,frame,.1);
+    if (!frame) continue;
+    if (frame.phase!==phases.at(-1)) {
+      phases.push(frame.phase);
+      times.push(t);
     }
-    if (variant==='front') {
-      assert(rate.values[1]>rate.values[0] && frequency.values[1]>frequency.values[0]);
+    const voice=sound.waves.get(0);
+    assert.equal(voice,notes[0]);
+    assert.equal(rate.at,t/1000);
+    assert.equal(!!trajectory,frame.phase===3);
+    assert(voice.source.end>t/1000 && voice.source.end<t/1000+(frame.phase===3 ? 1.3 : .7));
+    if (frame.phase===2) {
+      assert(rate.value>1);
+      assert(frequency.value>(kind==='kit' ? 3900 : 1250));
+      if (variant==='side') assert((pan.value-.1)*frame.direction>0);
+      bends.push(rate.value);
     } else {
-      assert((pan.values[1]-pan.values[0])*direction>0);
-      assert(frequency.values[1]>frequency.values[0] && frequency.values[2]<frequency.values[1]);
+      assert.equal(rate.value,1);
+      if (frame.phase===3) assert.equal(pan.value,.1);
     }
   }
+  if (phases.at(-1)!==3) assert.equal(sound.waves.size,0);
+  for (const v of notes) assert(v.source.end<4);
+  return {phases,times,bends,count:notes.length};
 }
-console.log('Body waves:',positives,'positive and',negatives,'negative synthetic streams, 3 dancers and 6 instruments passed.');
+for (const kind of Object.keys(instruments)) {
+  for (const [variant,sign] of [['front',1],['side',-1],['side',1]]) {
+    const results=[900,1500].map(duration=>perform(kind,variant,{duration,sign}));
+    for (const {phases,count,bends} of results) {
+      assert.deepEqual(phases,[1,2,3]);
+      assert.equal(count,1);
+      assert(Math.max(...bends)>Math.min(...bends));
+    }
+    const [fast,slow]=results.map(r=>r.times.map(t=>t-r.times[0]));
+    assert(slow[1]>fast[1] && slow[2]>fast[2]);
+  }
+}
+for (const kind of ['headOnly','noHip','hidden']) {
+  const r=perform('harp',kind);
+  assert.equal(r.count,1);
+  assert.deepEqual(r.phases,kind==='noHip' ? [1,2] : [1]);
+}
+for (const kind of ['front','side']) {
+  const r=perform('harp',kind,{freezeAt:520});
+  assert.equal(r.count,1);
+  assert.deepEqual(r.phases,[1]);
+}
+for (const kind of ['back','reverse','nod','still']) assert.equal(perform('harp',kind).count,0);
+console.log('Body waves:',positives,'positive and',negatives,'negative synthetic streams, 3 dancers, 6 instruments, live slides and interruptions passed.');
