@@ -1,0 +1,181 @@
+// Relative displacements, in torso lengths. Depth is relative to the hips
+// in MediaPipe, so an absolute hip z coordinate cannot measure a hip push.
+const mid = (a,b) => ({x:(a.x+b.x)/2, z:(a.z+b.z)/2});
+const clamp = x => Math.max(0,Math.min(1,x));
+
+export function frontPose({points:p,aspect,scale,hipsVisible}, visible) {
+  if (!hipsVisible || !visible(p[0])) return null;
+  const nose = p[0], chest = mid(p[11],p[12]), hips = mid(p[23],p[24]);
+  if (!Number.isFinite(nose.z+chest.z+hips.z)) return null;
+  // Project onto the forward normal of the shoulder line. The image is
+  // mirrored only on screen, never in the tracking data.
+  const dx = p[11].x-p[12].x, dz = p[11].z-p[12].z;
+  const span = Math.hypot(dx,dz);
+  if (span*aspect < scale*.28 || Math.abs(dx) < span*.32) return null;
+  const fx = Math.sign(dx)*dz/span, fz = -Math.abs(dx)/span;
+  const along = (a,b) => ((a.x-b.x)*fx + (a.z-b.z)*fz)*aspect/scale;
+  const knees = visible(p[25]) && visible(p[26]) ? mid(p[25],p[26]) : null;
+  return {
+    head:along(nose,chest),
+    chest:along(chest,hips),
+    hip:knees && Number.isFinite(knees.z) ? along(hips,knees) : null,
+    turn:fx,
+  };
+}
+
+// Each dancer has independent history. A head lead, a delayed chest lead
+// and the hips catching up are required, in that order, on separate frames.
+export class FrontWave {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.last = -Infinity;
+    this.until = -Infinity;
+    this.stage = 0;
+    this.rest = this.filtered = null;
+  }
+
+  update(sample, time) {
+    if (!sample) { this.reset(); return null; }
+    if (time <= this.last) return null;
+    const dt = time-this.last;
+    this.last = time;
+    if (dt > 315 || !this.rest || Math.abs(sample.turn-this.rest.turn) > .36 ||
+        (sample.hip === null) !== (this.rest.hip === null)) {
+      this.rest = {...sample};
+      this.filtered = {...sample};
+      this.stage = 0;
+      this.ready = time+130;
+      return null;
+    }
+    const f = this.filtered, base = this.rest;
+    const alpha = 1-Math.exp(-dt/54);
+    for (const key of ['head','chest','hip','turn']) {
+      if (sample[key] !== null) f[key] += alpha*(sample[key]-f[key]);
+    }
+    const head = f.head-base.head, chest = f.chest-base.chest;
+    const hip = f.hip === null ? null : f.hip-base.hip;
+    if (time<this.until) return null;
+    if (this.stage && (time-this.start>1700 || time-this.changed>940)) {
+      this.stage = 0;
+      this.ready = time+160;
+    }
+    if (!this.stage) {
+      if (time>=this.ready && head>.075 &&
+          Math.abs(chest)<.085 && (hip===null || Math.abs(hip)<.095)) {
+        this.stage = 1;
+        this.start = this.changed = time;
+        this.initialChest = chest;
+        this.headPeak = head;
+      } else {
+        // Drift with slow changes in standing position, freeze during a wave.
+        for (const key of ['head','chest','hip','turn']) {
+          if (f[key] !== null) base[key] += (f[key]-base[key])*Math.min(.16,dt/1250);
+        }
+      }
+      return null;
+    }
+    if (this.stage === 1) {
+      this.headPeak = Math.max(this.headPeak,head);
+      if (hip!==null && hip>.14 && chest<.08) {
+        this.stage = 0;
+        this.ready = time+180;
+      } else if (time-this.changed>=70 && chest>.1 && chest-this.initialChest>.075) {
+        this.stage = 2;
+        this.changed = time;
+        this.chestPeak = chest;
+        this.hipStart = hip;
+      }
+      return null;
+    }
+    this.chestPeak = Math.max(this.chestPeak,chest);
+    // With knees out of view, require the hips to pass the neutral torso
+    // line. Merely undoing a forward lean is not enough.
+    const caughtUp = hip===null ? chest<-.075 : hip>.085 && hip-this.hipStart>.075;
+    if (time-this.changed<70 || time-this.start<205 || !caughtUp ||
+        this.chestPeak-chest<.085 || head>this.headPeak-.035) return null;
+    this.stage = 0;
+    const power = clamp(.22+1.25*(this.headPeak+this.chestPeak+Math.max(0,hip ?? -chest)));
+    return {type:'wave',variant:'front',part:'core',direction:1,power,duration:time-this.start};
+  }
+}
+
+// Screen-right is +1 in the mirrored camera. Measure the head against
+// the shoulders and the shoulders against the pelvis, not the screen.
+export function sidePose({points:p,aspect,scale,hipsVisible,shoulders,hips}, visible) {
+  if (!hipsVisible || !visible(p[0]) || Math.abs(p[11].x-p[12].x)*aspect < scale*.32) return null;
+  const lift = i => (p[i].y-p[i+1].y)*Math.sign(p[i].x-p[i+1].x)/scale;
+  return {
+    head:(shoulders.x-p[0].x)*aspect/scale,
+    lean:(hips.x-shoulders.x)*aspect/scale,
+    shoulder:lift(11), hip:lift(23),
+  };
+}
+
+export class SideWave {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.last = this.until = -Infinity;
+    this.stage = 0;
+    this.rest = this.filtered = null;
+  }
+
+  update(sample,time) {
+    if (!sample) { this.reset(); return null; }
+    if (time <= this.last) return null;
+    const dt = time-this.last;
+    this.last = time;
+    if (dt>315 || !this.rest) {
+      this.rest = {...sample};
+      this.filtered = {...sample};
+      this.ready = time+130;
+      this.stage = 0;
+      return null;
+    }
+    const f = this.filtered, base = this.rest;
+    const alpha = 1-Math.exp(-dt/55);
+    for (const key of Object.keys(sample)) f[key] += alpha*(sample[key]-f[key]);
+    if (time<this.until) return null;
+    if (this.stage && (time-this.start>1760 || time-this.changed>1000)) {
+      this.stage = 0;
+      this.ready = time+160;
+    }
+    const d = this.stage ? this.direction : Math.sign(f.head-base.head);
+    const head = d*(f.head-base.head), lean = d*(f.lean-base.lean);
+    const shoulder = d*(f.shoulder-base.shoulder), hip = d*(f.hip-base.hip);
+    if (!this.stage) {
+      if (time>=this.ready && head>.09 && lean>-.035 &&
+          (lean>.04 || head>.145) && shoulder<.065) {
+        this.stage = 1;
+        this.direction = d;
+        this.start = this.changed = time;
+        this.headPeak = head;
+        this.leanPeak = lean;
+        this.initialShoulder = shoulder;
+      } else {
+        for (const key of Object.keys(base)) base[key] += (f[key]-base[key])*Math.min(.16,dt/1250);
+      }
+      return null;
+    }
+    this.leanPeak = Math.max(this.leanPeak,lean);
+    if (this.stage===1) {
+      this.headPeak = Math.max(this.headPeak,head);
+      if (time-this.start>=75 && this.headPeak-head>.055 && head<.72*this.headPeak &&
+          shoulder>.06 && shoulder-this.initialShoulder>.07) {
+        this.stage = 2;
+        this.changed = time;
+        this.hipStart = hip;
+      }
+      return null;
+    }
+    // Two common finishes: the raised shoulder leads the torso upright,
+    // or the hip on the same side lifts after the shoulder.
+    const returnToCenter = this.leanPeak>.085 && this.leanPeak-lean>.065 && lean<this.leanPeak*.62;
+    const hipLift = hip>.055 && hip-this.hipStart>.04;
+    if (time-this.changed<60 || time-this.start<205 || head>.095 || !(returnToCenter || hipLift)) return null;
+    this.stage = 0;
+    const power = clamp(.26+1.35*(this.headPeak+this.leanPeak+Math.max(0,hip)));
+    return {type:'wave',variant:'side',part:'core',direction:d,power,duration:time-this.start};
+  }
+}

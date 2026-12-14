@@ -1,5 +1,6 @@
 import { createLandingDetector } from './landing.mjs';
 import { HandPath } from './trajectory.mjs';
+import { FrontWave, SideWave, frontPose, sidePose } from './body-wave.mjs';
 
 export const edges = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],
   [12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
@@ -130,6 +131,8 @@ export class BodyController {
     this.hipRest = pose.hips.y;
     this.handFilter = new OneEuro();
     this.paths = [new HandPath(),new HandPath()];
+    this.front = new FrontWave();
+    this.sideWave = new SideWave();
     this.nextEffect = -Infinity;
     this.headFilter = new OneEuro();
     this.coreFilter = new OneEuro();
@@ -140,7 +143,7 @@ export class BodyController {
     this.degree = null;
   }
 
-  update(pose, time, drummer = false) {
+  update(pose, time, drummer = false, enabled = {}) {
     const {points, shoulders, hips, aspect, scale} = pose;
     const dt = time - this.lastFrame;
     const events = [];
@@ -160,10 +163,26 @@ export class BodyController {
     }
 
     const wrists = [points[15],points[16]];
+    const bodyOn = enabled.core !== false;
+    const front = this.front.update(bodyOn ? frontPose(pose,visible) : null,time);
+    const sideWave = this.sideWave.update(bodyOn ? sidePose(pose,visible) : null,time);
+    const bodyWave = sideWave || front;
+    if (bodyWave) {
+      // One gesture can move both shoulders and wrists. Do not repeat it
+      // on another axis or count the trailing motion as a wrist flourish.
+      // Keep the standing baseline. At the instant a wave finishes the
+      // hips can still be at their furthest point from neutral.
+      for (const wave of [this.front,this.sideWave]) {
+        wave.stage = 0;
+        wave.until = time+480;
+      }
+      for (const path of this.paths) path.reset();
+    }
+    const rolling = !!(bodyWave || this.front.stage || this.sideWave.stage || time<this.front.until);
     let trajectory = null;
     for (const [side,wrist] of wrists.entries()) {
       const elbow = points[13+side];
-      const point = visible(wrist) ? {
+      const point = enabled.arm !== false && visible(wrist) ? {
         x:(shoulders.x-wrist.x)*aspect/scale,
         y:(shoulders.y-wrist.y)/scale,
         elbow:visible(elbow) ? (shoulders.y-elbow.y)/scale : null,
@@ -172,7 +191,10 @@ export class BodyController {
       if (action && time>=this.nextEffect && (!trajectory || action.power>trajectory.power))
         trajectory = {...action,side};
     }
-    if (trajectory) this.nextEffect = time+220;
+    if (bodyWave) {
+      trajectory = {...bodyWave,degree:enabled.arm === false ? 2 : this.degree ?? 2};
+      this.nextEffect = time+440;
+    } else if (trajectory) this.nextEffect = time+220;
     const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
     let arm = null;
     if (drummer) {
@@ -236,7 +258,7 @@ export class BodyController {
       }
       const nod = chin - this.noseRest;
       if (nod > .092 && !this.nodding && this.headFilter.velocity > .22) {
-        emit('head', clip(nod*5), 380);
+        if (!rolling) emit('head', clip(nod*5), 380);
         this.nodding = true;
       }
       if (nod < .045) this.nodding = false;
@@ -252,7 +274,7 @@ export class BodyController {
     this.hadHips = pose.hipsVisible;
     const depth = this.coreFilter.sample(relative(hips.y,this.hipRest), time);
     if (!this.lowered && depth > .19 && this.coreFilter.velocity > .2) {
-      emit('core', clip(depth*2.9), 420);
+      if (!rolling) emit('core', clip(depth*2.9), 420);
       this.lowered = true;
     }
     if (depth < .075) this.lowered = false;
@@ -265,6 +287,13 @@ export class BodyController {
     if (change) this.didChange = true;
     if (!bothUp) this.didChange = false;
     this.lastFrame = time;
-    return {arm, trajectory, events, change, feetVisible:feet.some(Boolean)};
+    const waveHint = this.sideWave.stage ? (this.sideWave.stage===1 ? '侧 Wave · 头回正，提肩' : '侧 Wave · 上身回正') :
+      this.front.stage ? (this.front.stage===1 ? '前 Wave · 胸往前' : '前 Wave · 胯跟上') : '';
+    return {arm, trajectory, events, change, waveHint, feetVisible:feet.some(Boolean)};
+  }
+
+  resetWaves() {
+    this.front.reset();
+    this.sideWave.reset();
   }
 }

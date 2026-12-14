@@ -338,7 +338,7 @@ export class Orchestra {
 
   // Articulate one height-selected note from the current BWV 846 harmony.
   // Echoes repeat that same sample with decreasing gain and mirrored panning.
-  trajectory(id, kind, {type,degree,power,direction}, pan = 0) {
+  trajectory(id, kind, {type,degree,power,direction,variant,duration=750}, pan = 0) {
     const kit = kind === 'kit';
     const tones = harmony[this.bar].tones;
     const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
@@ -355,11 +355,34 @@ export class Orchestra {
       const rate = voice.source.playbackRate;
       const start = voice.started;
       const target = rateFor(pitch,voice.root);
-      // A small bend into the selected note, including at both outer bands.
+      // A body roll opens one sustained sample. Side waves travel in stereo
+      // and have a returning filter sweep that also works on mono speakers.
+      // The shaker's energy is concentrated in its first few milliseconds
+      // and higher frequencies. Keep the movement audible on that short hit.
+      const span = kit ? .055 : clamp(duration/1600,.34,.66);
+      if (variant==='side') {
+        const position = voice.position.pan;
+        if (position) {
+          position.setValueAtTime(clamp(pan+direction*(kit ? .08 : -.42),-.82,.82),start);
+          position.linearRampToValueAtTime(clamp(pan+direction*.68,-.82,.82),start+span);
+        }
+        const filter = voice.filter.frequency;
+        filter.setValueAtTime(kit ? 4400 : 1250,start);
+        filter.exponentialRampToValueAtTime(kit ? 9500 : 6200,start+span*.44);
+        filter.exponentialRampToValueAtTime(kit ? 3300 : 1350,start+span);
+        this.release(voice,.64,span+.09);
+        return;
+      }
+      const front = variant==='front';
+      if (front) {
+        const filter = voice.filter.frequency;
+        filter.setValueAtTime(kit ? 3900 : 980,start);
+        filter.exponentialRampToValueAtTime(kit ? 9200 : 5500,start+span);
+      }
       const ratio = 2**(-direction*(kit ? .29 : (.8 + .9*power)/12));
       rate.setValueAtTime(target*ratio,start);
-      rate.exponentialRampToValueAtTime(target,start+(kit ? .116 : .24));
-      this.release(voice,.75,.44);
+      rate.exponentialRampToValueAtTime(target,start+(front ? span : kit ? .116 : .24));
+      this.release(voice,front ? .88 : .75,front ? span+.24 : .44);
     } else if (type === 'circle') {
       this.release(voice,.72,.39);
       const first = play(volume*.33,-direction*.56,.155);

@@ -1,8 +1,8 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=11';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=12';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
-import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=6';
+import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=7';
 import { createVision } from './vision.mjs?v=8';
 import { JointTracker } from './flow.mjs?v=3';
 
@@ -164,7 +164,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '抬手即响，换个高度稍停就能换音。试试慢慢做 Wave，放下手臂收音。');
+    '前 Wave 让头、胸、胯依次前推。侧 Wave 先侧倾，再把头回正、提肩。手臂可单独演奏。');
 }
 
 function choose(id) {
@@ -198,7 +198,16 @@ function choose(id) {
       toggle.setAttribute('aria-checked', player.enabled[key]);
       if (key === 'arm') {
         session?.tracks?.[id]?.body.paths.forEach(path=>path.reset());
-        if (!player.enabled.arm) stopPlayer(player);
+        if (!player.enabled.arm) endArm(player);
+      }
+      if (key === 'core') session?.tracks?.[id]?.body.resetWaves();
+      if (!player.enabled[key]) {
+        delete player.activity[key];
+        if (player.effect?.part === key) {
+          sound.silence(player.id,true);
+          player.effect = null;
+          player.phrase.reset();
+        }
       }
       audioStatus('');
     };
@@ -301,33 +310,38 @@ function endArm(player) {
 }
 
 function playTrajectory(player,action) {
-  if (!action || player.muted || !player.enabled.arm) return;
-  const {type,direction} = action;
-  const label = type==='wave' ? 'Wave' : type==='circle' ?
+  if (!action || player.muted) return;
+  const {type,direction,variant,part='arm'} = action;
+  if (!player.enabled[part]) return;
+  const label = variant==='front' ? '前 Wave' : variant==='side' ? (direction>0 ? '侧 Wave →' : '← 侧 Wave') :
+    type==='wave' ? '手臂 Wave' : type==='circle' ?
     (direction<0 ? '↻ 画圈' : '↺ 画圈') : (direction>0 ? '甩手 →' : '← 甩手');
   const now = performance.now();
-  player.effect = {type,label,until:now+690,hold:now+({wave:310,circle:245,flick:125})[type]};
-  if (player.kind !== 'kit' && (session || manual?.player === player)) {
+  player.effect = {shape:variant || type,part,label,until:now+850,hold:now+({wave:310,circle:245,flick:125})[type]};
+  if (player.kind !== 'kit' && player.enabled.arm && (session || manual?.player === player)) {
     player.phrase.articulate(action,now);
     player.lastNote = action.degree;
     stage.highlight(player.id,action.degree);
   }
   sound.arm(player.id,player.kind,null);
   sound.trajectory(player.id,player.kind,action,pan(player.id));
-  flash(player,'arm',label);
+  flash(player,part,label);
 }
 
 for (const button of ui.gestures.children) button.onclick = async () => {
   const player = players[selected];
-  if (audioBlocked(player,'arm')) return;
+  const shape = button.dataset.shape;
+  const body = shape==='front' || shape==='side';
+  const part = body ? 'core' : 'arm';
+  if (audioBlocked(player,part)) return;
   const revision = ++previewId;
   audioStatus('');
   try {
     await sound.start([player.kind]);
-    if (revision!==previewId || audioBlocked(player,'arm')) return;
+    if (revision!==previewId || audioBlocked(player,part)) return;
     if (session) session.sounds[player.id]='ready';
-    const type=button.dataset.shape;
-    playTrajectory(player,{type,degree:player.lastNote ?? 2,power:.8,direction:type==='circle' ? -1 : 1});
+    playTrajectory(player,{type:body ? 'wave' : shape,variant:body ? shape : undefined,part,
+      degree:player.lastNote ?? 2,power:.8,direction:shape==='circle' ? -1 : 1});
   } catch (error) {
     if (revision===previewId) audioStatus(error.message,true);
   }
@@ -364,14 +378,15 @@ function trigger(player, part, power = .75, side = 0) {
 setInterval(() => {
   const now = performance.now();
   for (const button of ui.gestures.children) {
-    button.classList.toggle('active', players.some(p=>p.effect?.until>now && p.effect.type===button.dataset.shape));
+    button.classList.toggle('active', players.some(p=>p.effect?.until>now && p.effect.shape===button.dataset.shape));
   }
   for (const player of players) {
     const active = Object.entries(player.activity).filter(([,a]) => a.until > now);
     if (player.effect?.until>now) {
-      const arm = active.find(([key])=>key==='arm');
-      if (arm) arm[1]={text:player.effect.label};
-      else active.unshift(['arm',{text:player.effect.label}]);
+      const {part,label} = player.effect;
+      const current = active.find(([key])=>key===part);
+      if (current) current[1]={text:label};
+      else active.unshift([part,{text:label}]);
     }
     player.row.classList.toggle('playing', active.length>0 && !player.muted);
     const role = player.kind === 'kit' ? '鼓手 · ' : '';
@@ -598,7 +613,7 @@ function updateLive(landmarks, time) {
     track.paused = false;
     trackPose(track,pose,time);
     const isDrummer = player.kind === 'kit';
-    const result = track.body.update(pose,time,isDrummer);
+    const result = track.body.update(pose,time,isDrummer,player.enabled);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
@@ -610,6 +625,7 @@ function updateLive(landmarks, time) {
       trigger(player,event.part,event.power,event.side);
     }
     if (player.effect?.until>time) names[id]+=' · '+player.effect.label;
+    else if (result.waveHint && !player.muted) names[id]+=' · '+result.waveHint;
   }
   const lost = state.tracks.some(track=>track.paused);
   ui.tip.textContent = lost ? (band.length === 1 ? '回到镜头前即可继续' : '暂时失去跟踪的舞者入镜后会自动恢复') :
