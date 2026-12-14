@@ -96,6 +96,7 @@ kbd { font:500 13px/1 "Segoe UI",sans-serif; color:#e3e2ea; border:1px solid #ff
 .gestureTitle { display:flex; gap:10px; align-items:baseline; margin-bottom:11px }
 .gestureTitle h2 { font-size:15px; font-weight:600 }
 .gestureTitle>span,#gestures small { font-size:12px; color:var(--dim); font-weight:400 }
+#waveReadout.playing { color:#a0e8df; font-variant-numeric:tabular-nums; word-spacing:2px }
 #gestures { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px }
 #gestures button { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:4px; font-size:14px; font-weight:600; padding:10px 4px; background:#21232b; border:1px solid #ffffff12; text-align:center; --accent:#87dfd5 }
 #gestures [data-shape=front] { --accent:#8ae7bc }

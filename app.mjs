@@ -1,9 +1,9 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=14';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=15';
 import { rollPreview } from './wave-sound.mjs';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
-import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=7';
+import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=8';
 import { createVision } from './vision.mjs?v=8';
 import { JointTracker } from './flow.mjs?v=3';
 
@@ -165,7 +165,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '前 Wave 先探头起音，胸前送时上滑，胯跟上时回落。侧 Wave 先侧倾，再回头、提肩、回正。');
+    '前 Wave 先探头起音，送胸时音符往高处走，胯跟上时逐音回落。侧 Wave 先侧倾，再回正头部、提肩。');
 }
 
 function choose(id) {
@@ -174,6 +174,7 @@ function choose(id) {
   previewId++;
   audioStatus('');
   selected = id;
+  showWaveNotes();
   const drums = players[id].kind === 'kit';
   stage.showInstrument(drums);
   ui.current.textContent = '舞者 '+(id+1)+' · '+(drums ? '鼓手' : instruments[players[id].kind]);
@@ -403,7 +404,7 @@ function playMotion(player,result) {
     }
     const front=wave.variant==='front';
     effect.phase=wave.phase;
-    effect.label=front ? ['','前 Wave · 头起音','前 Wave · 胸上滑','前 Wave · 胯回落'][wave.phase] :
+    effect.label=front ? ['','前 Wave · 头起音','前 Wave · 胸推高','前 Wave · 胯回落'][wave.phase] :
       ['','侧 Wave · 侧倾','侧 Wave · 提肩',wave.direction>0 ? '侧 Wave →' : '← 侧 Wave'][wave.phase];
     effect.until=now+1000*(tail ?? .3);
     effect.hold=now+230;
@@ -419,8 +420,23 @@ function playMotion(player,result) {
   else if (kind!=='kit') moveArm(player,result.arm);
 }
 
+// Show only notes the audio clock has reached, including during a preview.
+function showWaveNotes() {
+  const player=players[selected], kind=player.kind;
+  const wave=sound.waves.get(player.id);
+  const now=sound.context?.currentTime ?? 0;
+  const notes=wave?.notes.filter(n=>n.at<=now).slice(-10) ?? [];
+  const name=instruments[kind];
+  const degrees=['1','','2','','3','4','','5','','6','','7'];
+  const line=notes.map(n=>kind==='kit' ? '●' : degrees[n.pitch%12]).join(' ');
+  const label=line ? name+' · '+line : '点「前 Wave」试听'+name+'，头起音，胸推高，胯回落';
+  if (ui.waveReadout.textContent!==label) ui.waveReadout.textContent=label;
+  ui.waveReadout.classList.toggle('playing',!!line);
+}
+
 setInterval(() => {
   const now = performance.now();
+  showWaveNotes();
   for (const button of ui.gestures.children) {
     const matches=p=>p.effect?.until>now && p.effect.shape===button.dataset.shape;
     const player=matches(players[selected]) ? players[selected] : players.find(matches);

@@ -1,4 +1,4 @@
-// Exercise the real sampler, sample loops and voice lifetime without hardware.
+// Exercise the real recordings and per-note lifetimes without audio hardware.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {Orchestra,instruments} from '../audio.mjs';
@@ -38,46 +38,47 @@ for (const data of [bank,null]) {
         ctx.currentTime=0;
         const action={...wave,degree,variant};
         const duration=sound.trajectory(1,kind,action);
-        const voice=sound.waves.get(1);
-        const src=voice.source;
-        assert.equal(src.loop,true);
-        assert(variant ? duration>2.5 && duration<2.7 : duration>=2.95 && duration<=3.7);
-        assert(src.loopStart>0 && src.loopStart<src.loopEnd);
-        assert.equal(src.loopEnd,src.buffer.length/src.buffer.sampleRate);
-        const samples=src.buffer.getChannelData(0);
-        assert(samples.every(Number.isFinite));
-        assert(samples.some(x=>Math.abs(x)>.02));
-        if (variant) {
-          // Button previews demonstrate all three stages without a camera.
-          const rates=src.playbackRate.events.map(([,value])=>value);
-          assert.equal(rates.length,5);
-          assert(rates[0]<rates[1] && rates[1]<rates[2]);
-          assert(rates[2]>rates[3] && rates[3]>rates[4]);
-          assert.equal(rates[0],rates.at(-1));
-          assert.equal(src.end,duration);
-        } else {
-          assert.equal(voice.wave.valleys.length,3);
-          const originalEnd=src.end;
-          ctx.currentTime=.46;
-          sound.trajectory(1,kind,action);
-          assert.equal(sound.waves.get(1),voice);
-          assert(src.end>originalEnd);
-          const extended=src.end;
-          // Ten quick detections must not queue ten extra envelopes.
-          for(let i=0;i<10;i++) {
-            ctx.currentTime+=.012;
-            sound.trajectory(1,kind,action);
-            assert.equal(src.end,extended);
-          }
+        const voices=[...sound.voices];
+        assert(voices.length>=5);
+        assert(duration>1.8 && duration<6);
+        assert.equal(voices[0].started,0);
+        assert.equal(voices.at(-1).stopAt,duration);
+        assert.equal(sound.waves.get(1).notes.length,voices.length);
+        for (const [i,v] of voices.entries()) {
+          assert.equal(v.kind,kind);
+          assert.equal(v.id,1);
+          assert(!v.source.loop);
+          assert.equal(v.source.playbackRate.events.length,0);
+          assert(Math.abs(12*Math.log2(v.source.playbackRate.value)-(v.pitch-v.root))<1e-8);
+          assert([...sound.buffers].some(([k,b])=>k.startsWith(kind) && b===v.source.buffer));
+          assert(v.source.end>v.started);
+          assert(!i || v.started>voices[i-1].started+.09);
+          const env=v.gain.gain.events;
+          assert(env[0][1]>0 && env.at(-1)[1]===0);
+          assert(env.every(([t,value],i)=>Number.isFinite(t+value) && (!i || env[i-1][0]<=t)));
         }
-        assert.equal(sound.voices.size,1);
-        const events=voice.gain.gain.events;
-        assert(events.every(([t,v],i)=>Number.isFinite(t+v) && (i===0 || t>=events[i-1][0])));
+        if (kind==='piano' && variant && degree===2) {
+          const notes=voices.map(v=>v.pitch);
+          assert.deepEqual(notes.slice(0,8),[60,62,64,62,60,62,64,62]);
+          assert.deepEqual(notes.slice(8,18),[65,67,69,71,69,67,65,67,69,71]);
+          assert.equal(notes.at(-1),60);
+          assert.equal(notes.length,28);
+        }
+        if (kind==='kit') assert(voices.every(v=>v.pitch===2 && v.source.playbackRate.value===1));
+        ctx.currentTime=.1;
+        if (!variant) {
+          sound.trajectory(1,kind,action);
+          assert.equal(sound.voices.size,voices.length);
+        }
         ctx.currentTime=1;
         sound.silence(1);
         assert(!sound.waves.has(1));
-        assert(src.end<=1.1);
-        src.onended();
+        for (const v of voices) {
+          assert(v.source.end<=1.1);
+          if (v.started>1) assert(v.source.end<=1);
+          v.source.onended();
+        }
+        assert.equal(sound.voices.size,0);
       }
     }
   }
@@ -86,15 +87,15 @@ for (const data of [bank,null]) {
   sound.trajectory(1,'harp',wave);
   const first=sound.waves.get(0),second=sound.waves.get(1);
   ctx.currentTime=1.1;
-  sound.trajectory(0,'harp',{...wave,degree:3});
-  assert(first.stopAt<1.5);
-  first.source.onended();
-  assert.notEqual(sound.waves.get(0).pitch,first.pitch);
-  sound.trajectory(0,'harp',{...wave,type:'flick'});
+  sound.trajectory(0,'piano',{...wave,degree:3});
+  assert(first.lastVoice.source.end<=1.1);
+  first.lastVoice.source.onended();
+  assert.equal(sound.waves.get(0).kind,'piano');
+  sound.trajectory(0,'piano',{...wave,type:'flick'});
   assert(!sound.waves.has(0));
   assert.equal(sound.waves.get(1),second);
   sound.setBar(1);
   assert.equal(sound.waves.size,0);
-  assert(second.stopAt<1.2);
+  assert(second.lastVoice.source.end<1.2);
 }
-console.log('Body slides, hand swells, seamless renewal, finite release, switching and per-player cancellation passed on both sample banks.');
+console.log('Discrete attacks, piano contours, recorded instrument identity, cancellation and switching passed on both banks.');

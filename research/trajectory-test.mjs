@@ -142,6 +142,7 @@ assert.equal(drum.voices.size,4);
 // Check the Web Audio automation, including both stereo directions on the same pitch.
 for(const kind of Object.keys(instruments)){
   const audio=new Orchestra(), calls=[];
+  audio.context={currentTime:0,state:'running'};
   audio.note=(id,k,pitch,gain,pan,sustain,delay)=>{
     const record={id,k,pitch,gain,pan,delay};
     calls.push(record);
@@ -151,23 +152,22 @@ for(const kind of Object.keys(instruments)){
       setValueAtTime(v){record.from=v;},exponentialRampToValueAtTime(v){record.to ??= v;},
     }}};
   };
-  audio.release=(voice,tail,hold)=>{calls.at(-1).hold=hold;};
+  audio.release=(voice,tail,hold)=>{if (voice) calls.at(-1).hold=hold;};
   const play=(type,direction=1)=>{
     calls.length=0;
     audio.trajectory(4,kind,{type,direction,power:.7,degree:2},0);
     assert(calls.every(c=>c.id===4 && c.k===kind));
   };
   play('wave');
-  assert(calls[0].from<calls[0].to);
-  assert(calls[0].hold>=2.25,'the last swell must finish before release');
+  assert(calls.length>=5);
+  assert.equal(calls[0].delay,0);
+  assert(calls.at(-1).delay>1.45);
+  assert(calls.every((n,i)=>!i || n.delay>calls[i-1].delay));
+  assert(calls.every(c=>c.from===undefined && c.to===undefined));
   if (kind!=='kit') {
-    for (const [degree,direction] of [[0,1],[4,-1]]) {
-      audio.trajectory(4,kind,{type:'wave',direction,power:1,degree},0);
-      const {from,to}=calls.at(-1);
-      const bend=12*Math.log2(to/from)*direction;
-      assert(bend>0 && bend<1.71);
-    }
-  }
+    const peak=Math.max(...calls.map(c=>c.pitch));
+    assert(peak>calls[0].pitch && peak>calls.at(-1).pitch);
+  } else assert(calls.every(c=>c.pitch===2));
   play('circle');
   assert.deepEqual(calls.map(c=>c.delay),[0,.155,.31]);
   assert(calls.every(c=>c.pitch===calls[0].pitch));

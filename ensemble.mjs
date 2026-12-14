@@ -5,7 +5,7 @@ const melodic = ['harp', 'cello', 'piano', 'marimba', 'bass'];
 
 export function makeBand(count) {
   if (!Number.isInteger(count) || count < 1 || count > 6) throw new RangeError('请选择 1 到 6 人');
-  const kinds = count === 1 ? ['harp'] : [...melodic.slice(0, count - 1), 'kit'];
+  const kinds = count === 1 ? ['piano'] : [...melodic.slice(0, count - 1), 'kit'];
   return kinds.map((kind, id) => ({
     id, kind, muted:false, enabled:{arm:true, foot:true, core:true, head:true},
     lastNote:null, phrase:new PitchGate(), activity:{}, state:'待入镜',

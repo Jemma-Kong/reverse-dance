@@ -108,7 +108,7 @@ assert.deepEqual(beat(1400,.1,.5),[]);
 assert.deepEqual(beat(1800,.5,.1),[]);
 assert.deepEqual(beat(1880,.3,.1),[['arm',0]]);
 
-assert.deepEqual(makeBand(1).map(p=>p.kind),['harp']);
+assert.deepEqual(makeBand(1).map(p=>p.kind),['piano']);
 assert.deepEqual(makeBand(2).map(p=>p.kind),['harp','kit']);
 assert.deepEqual(makeBand(3).map(p=>p.kind),['harp','cello','kit']);
 for(let n=1;n<=6;n++) {

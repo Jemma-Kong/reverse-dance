@@ -1,4 +1,4 @@
-import { waveLoop, shapeWave, shapeRoll, rollPreview } from './wave-sound.mjs';
+import { createWave, advanceWave, rollPreview } from './wave-sound.mjs';
 
 // Live, gesture-timed adaptation of Bach's BWV 846, Prelude, mm. 1–4.
 // Source: Franz Kroll, Bach-Gesellschaft XIV (1866), p. 1.
@@ -212,6 +212,7 @@ export class Orchestra {
   }
 
   setPlayers(count) {
+    this.ensemble = count>=3;
     this.mixGain = 1 / Math.sqrt(1 + .37 * Math.max(0,count-1));
     if (this.bus) this.bus.gain.setTargetAtTime(this.mixGain,this.context.currentTime,.07);
   }
@@ -227,21 +228,21 @@ export class Orchestra {
     if (voice.stopAt <= releaseAt + tail + .02) return;
     voice.stopAt = releaseAt + tail + .02;
     const level = voice.gain.gain;
-    if (voice.wave && level.cancelAndHoldAtTime && releaseAt < voice.wave.valleys.at(-1)) {
-      level.cancelAndHoldAtTime(releaseAt);
-    } else level.cancelScheduledValues(releaseAt);
+    level.cancelScheduledValues(releaseAt);
     voice.gain.gain.setTargetAtTime(0, releaseAt, tail / 4);
     voice.source.stop(voice.stopAt);
     if (this.leads.get(voice.id) === voice) this.leads.delete(voice.id);
   }
 
   silence(id, effectsOnly = false) {
+    if (id===undefined) this.waves.clear();
+    else this.waves.delete(id);
     for (const voice of this.voices) {
       if (id !== undefined && voice.id !== id) continue;
       if (effectsOnly && !voice.effect) continue;
-      if (this.waves.get(voice.id)===voice) this.waves.delete(voice.id);
       if (voice.started > this.context.currentTime) {
         voice.source.stop(this.context.currentTime);
+        voice.stopAt=this.context.currentTime;
       } else {
         this.release(voice, effectsOnly ? .36 : .075);
       }
@@ -260,15 +261,10 @@ export class Orchestra {
     const now = ctx.currentTime + delay;
     const source = ctx.createBufferSource();
     const root = pitches[index];
-    const loop = articulation==='wave' ? waveLoop(ctx,buffer,kind,root) : null;
-    source.buffer = loop ? loop.buffer : buffer;
+    source.buffer = buffer;
     source.playbackRate.value = rateFor(pitch, root);
     const bowed = kind === 'cello' && sustained;
-    if (loop) {
-      source.loop = true;
-      source.loopStart = loop.start;
-      source.loopEnd = loop.end;
-    } else if (bowed) {
+    if (bowed) {
       source.loop = true;
       source.loopStart = 1.05;
       source.loopEnd = 3.65;
@@ -276,13 +272,15 @@ export class Orchestra {
     const gain = ctx.createGain();
     const filter = ctx.createBiquadFilter();
     const echo = delay > 0;
-    const soft = articulation === 'wave' || articulation === 'circle';
-    filter.frequency.value = echo ? 1850 : soft ? 3300 : 2100 + 5700 * velocity;
+    const wave = articulation === 'wave';
+    filter.frequency.value = wave ? 3500+6400*velocity :
+      echo ? 1850 : articulation==='circle' ? 3300 : 2100+5700*velocity;
     filter.Q.value = .42;
     const position = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
     if (position.pan) position.pan.value = clamp(pan, -.65, .65);
     gain.gain.value = 0;
-    const attack = kind === 'kit' ? .002 : echo ? .042 : soft ? .029 :
+    const attack = kind === 'kit' ? .002 : wave ? (kind==='cello' ? .036 : .003) :
+      echo ? .042 : articulation==='circle' ? .029 :
       articulation === 'flick' ? .004 : kind === 'cello' ? .027 : .009;
     const level = trim[kind][index];
     gain.gain.setTargetAtTime(velocity*level, now, attack);
@@ -290,7 +288,11 @@ export class Orchestra {
     const voice = { id, source, root, gain, filter, kind, pitch, bowed, level, position, started:now };
     source.onended = () => {
       this.voices.delete(voice);
-      if (this.waves.get(id)===voice) this.waves.delete(id);
+      const run=this.waves.get(id);
+      if (run?.lastVoice===voice) {
+        if (!run.live || run.phase===3) this.waves.delete(id);
+        else run.lastVoice=null;
+      }
       if (this.leads.get(id) === voice) this.leads.delete(id);
       for (const node of [source, gain, filter, position]) node.disconnect();
     };
@@ -349,68 +351,56 @@ export class Orchestra {
     this.release(voice, .32, .78);
   }
 
-  // Live frames keep one source alive per dancer. Without a fresh frame
-  // an unfinished roll fades out, even if camera callbacks stop entirely.
+  // All notes belong to one cancellable gesture per dancer. The audio
+  // clock spaces attacks even when pose frame intervals are irregular.
   followRoll(id,kind,frame,pan=0,preview=false) {
-    let voice=this.waves.get(id);
+    let run=this.waves.get(id);
     if (!frame) {
-      if (voice?.liveRoll && voice.phase<3) this.silence(id,true);
+      if (run?.live && run.phase<3) this.silence(id,true);
       return;
     }
     const now=this.context.currentTime;
-    const pitch=kind==='kit' ? 2 : pitchFor(kind,harmony[this.bar].tones[frame.degree]);
-    const reuse=!preview && voice?.liveRoll && voice.kind===kind && voice.variant===frame.variant &&
-      voice.stopAt>now+.08 && (voice.phase!==3 || voice.pitch===pitch);
-    if (!reuse) {
+    if (!frame.variant && run && !run.variant && run.kind===kind && run.degree===frame.degree &&
+        now-run.first<.28) return run.stopAt-now;
+    const continuing=run?.live && !preview && run.kind===kind &&
+      run.variant===frame.variant && run.phase<3 && run.phase<=frame.phase;
+    if (!continuing) {
       this.arm(id,kind,null);
       this.silence(id,true);
-      voice=this.note(id,kind,pitch,0,pan,false,0,'wave');
+      run=createWave(kind,harmony[this.bar].tones,frame,now,preview,this.ensemble && !preview);
+      this.waves.set(id,run);
+    } else if (frame.phase!==run.phase && run.lastVoice?.started>now+.008) {
+      // The camera arrived before the next attack. Replace that one key
+      // so a chest or hip cue need not wait for the previous pattern.
+      run.next=run.lastVoice.started;
+      run.lastVoice.source.stop(now);
+      run.lastVoice.stopAt=now;
+      run.notes.pop();
+      run.lastVoice=null;
+    }
+    const play=(tone,level,position,at,hold,tail)=>{
+      const pitch=kind==='kit' ? tone : pitchFor(kind,tone);
+      const delay=Math.max(0,at-this.context.currentTime);
+      const voice=this.note(id,kind,pitch,level,position,false,delay,'wave');
       if (!voice) return;
       voice.effect=true;
-      voice.liveRoll=!preview;
-      voice.variant=frame.variant;
-      this.waves.set(id,voice);
-    }
+      run.lastVoice=voice;
+      this.release(voice,tail,hold);
+    };
     if (preview) {
-      for (const point of rollPreview) shapeRoll(voice,{...frame,...point},pan,now+point.at);
-    } else shapeRoll(voice,frame,pan,now);
-    voice.phase=preview ? 3 : frame.phase;
-    const finished=voice.phase===3;
-    const hold=finished ? .34 : .32;
-    const offset=preview ? rollPreview.at(-1).at : 0;
-    voice.stopAt=undefined;
-    this.release(voice,finished ? .83 : .29,now-voice.started+offset+hold);
-    return voice.stopAt-now;
+      for (const point of rollPreview)
+        advanceWave(run,{...frame,...point},pan,now+point.at,play);
+    } else advanceWave(run,frame,pan,now,play);
+    return Math.max(0,run.stopAt-now);
   }
 
-  // Articulate one height-selected note from the current BWV 846 harmony.
-  // Echoes repeat that same sample with decreasing gain and mirrored panning.
   trajectory(id, kind, action, pan = 0) {
     const {type,degree,power,direction,variant} = action;
+    if (type==='wave') return this.followRoll(id,kind,action,pan,!!variant && action.phase==null);
     const kit = kind === 'kit';
     const tones = harmony[this.bar].tones;
-    const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
+    const pitch = kit ? Number(degree>=2) : pitchFor(kind,tones[degree]);
     const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
-    if (type==='wave' && variant) return this.followRoll(id,kind,action,pan,action.phase==null);
-    if (type==='wave') {
-      let voice = this.waves.get(id);
-      const now = this.context?.currentTime ?? 0;
-      const join = voice?.wave && voice.kind===kind && voice.pitch===pitch
-        ? voice.wave.valleys.find(t=>t>now+.015) : undefined;
-      if (join===undefined) {
-        this.silence(id,true);
-        voice = this.note(id,kind,pitch,volume,pan,false,0,type);
-        if (!voice) return;
-        voice.effect = true;
-        this.waves.set(id,voice);
-      }
-      const end = shapeWave(voice,action,volume,pan,join);
-      // stop() may be rescheduled while this loop is playing. There is
-      // always a finite end even if tracking stops sending frames.
-      voice.stopAt = undefined;
-      this.release(voice,.55,end-voice.started+.01);
-      return end+.56-now;
-    }
     this.silence(id,true);
     const play = (level,side,delay=0) => {
       const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay,type);
