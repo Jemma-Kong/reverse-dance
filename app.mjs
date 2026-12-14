@@ -1,4 +1,4 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=12';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=13';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
@@ -324,7 +324,8 @@ function playTrajectory(player,action) {
     stage.highlight(player.id,action.degree);
   }
   sound.arm(player.id,player.kind,null);
-  sound.trajectory(player.id,player.kind,action,pan(player.id));
+  const tail = sound.trajectory(player.id,player.kind,action,pan(player.id));
+  if (tail) player.effect.until = now+tail*1000;
   flash(player,part,label);
 }
 
@@ -360,6 +361,7 @@ function moveArm(player, gesture) {
   const changed = player.lastNote !== degree || player.phrase.lastAttack === now;
   // Do not replay a decayed piano or harp sample merely because the hand is still up.
   if (changed || sound.leads.has(player.id)) {
+    if (changed && player.effect) player.effect = null;
     sound.arm(player.id,player.kind,{...gesture,degree},pan(player.id));
   }
   player.lastNote = degree;
@@ -624,8 +626,8 @@ function updateLive(landmarks, time) {
       if (event.part==='arm' && player.effect?.hold>time) continue;
       trigger(player,event.part,event.power,event.side);
     }
-    if (player.effect?.until>time) names[id]+=' · '+player.effect.label;
-    else if (result.waveHint && !player.muted) names[id]+=' · '+result.waveHint;
+    if (result.waveHint && !player.muted) names[id]+=' · '+result.waveHint;
+    else if (player.effect?.until>time) names[id]+=' · '+player.effect.label;
   }
   const lost = state.tracks.some(track=>track.paused);
   ui.tip.textContent = lost ? (band.length === 1 ? '回到镜头前即可继续' : '暂时失去跟踪的舞者入镜后会自动恢复') :

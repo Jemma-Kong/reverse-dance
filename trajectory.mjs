@@ -84,6 +84,7 @@ function undulation(points) {
   }
   if (vertical || horizontal || ripple) return {
     type:'wave',direction:vertical || horizontal || 1,power:clamp(.35+.58*Math.max(w,h)),
+    duration:end.t-start.t,
   };
 }
 

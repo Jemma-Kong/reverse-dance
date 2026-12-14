@@ -1,3 +1,5 @@
+import { waveLoop, shapeWave } from './wave-sound.mjs';
+
 // Live, gesture-timed adaptation of Bach's BWV 846, Prelude, mm. 1–4.
 // Source: Franz Kroll, Bach-Gesellschaft XIV (1866), p. 1.
 // Each column is one successive pitch from the opening five attacks in a measure.
@@ -98,6 +100,7 @@ export class Orchestra {
     this.buffers = new Map();
     this.voices = new Set();
     this.leads = new Map();
+    this.waves = new Map();
     this.volume = .64;
     this.mixGain = 1;
     this.bar = 0;
@@ -223,7 +226,10 @@ export class Orchestra {
     const releaseAt = Math.max(this.context.currentTime, voice.started + minimum);
     if (voice.stopAt <= releaseAt + tail + .02) return;
     voice.stopAt = releaseAt + tail + .02;
-    voice.gain.gain.cancelScheduledValues(releaseAt);
+    const level = voice.gain.gain;
+    if (voice.wave && level.cancelAndHoldAtTime && releaseAt < voice.wave.valleys.at(-1)) {
+      level.cancelAndHoldAtTime(releaseAt);
+    } else level.cancelScheduledValues(releaseAt);
     voice.gain.gain.setTargetAtTime(0, releaseAt, tail / 4);
     voice.source.stop(voice.stopAt);
     if (this.leads.get(voice.id) === voice) this.leads.delete(voice.id);
@@ -233,6 +239,7 @@ export class Orchestra {
     for (const voice of this.voices) {
       if (id !== undefined && voice.id !== id) continue;
       if (effectsOnly && !voice.effect) continue;
+      if (this.waves.get(voice.id)===voice) this.waves.delete(voice.id);
       if (voice.started > this.context.currentTime) {
         voice.source.stop(this.context.currentTime);
       } else {
@@ -252,11 +259,16 @@ export class Orchestra {
     if (!buffer) return;
     const now = ctx.currentTime + delay;
     const source = ctx.createBufferSource();
-    source.buffer = buffer;
     const root = pitches[index];
+    const loop = articulation==='wave' ? waveLoop(ctx,buffer,kind,root) : null;
+    source.buffer = loop ? loop.buffer : buffer;
     source.playbackRate.value = rateFor(pitch, root);
     const bowed = kind === 'cello' && sustained;
-    if (bowed) {
+    if (loop) {
+      source.loop = true;
+      source.loopStart = loop.start;
+      source.loopEnd = loop.end;
+    } else if (bowed) {
       source.loop = true;
       source.loopStart = 1.05;
       source.loopEnd = 3.65;
@@ -278,6 +290,7 @@ export class Orchestra {
     const voice = { id, source, root, gain, filter, kind, pitch, bowed, level, position, started:now };
     source.onended = () => {
       this.voices.delete(voice);
+      if (this.waves.get(id)===voice) this.waves.delete(id);
       if (this.leads.get(id) === voice) this.leads.delete(id);
       for (const node of [source, gain, filter, position]) node.disconnect();
     };
@@ -338,11 +351,31 @@ export class Orchestra {
 
   // Articulate one height-selected note from the current BWV 846 harmony.
   // Echoes repeat that same sample with decreasing gain and mirrored panning.
-  trajectory(id, kind, {type,degree,power,direction,variant,duration=750}, pan = 0) {
+  trajectory(id, kind, action, pan = 0) {
+    const {type,degree,power,direction,variant} = action;
     const kit = kind === 'kit';
     const tones = harmony[this.bar].tones;
     const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
     const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
+    if (type==='wave') {
+      let voice = this.waves.get(id);
+      const now = this.context?.currentTime ?? 0;
+      const join = voice?.kind===kind && voice.pitch===pitch && voice.wave.variant===variant
+        ? voice.wave.valleys.find(t=>t>now+.015) : undefined;
+      if (join===undefined) {
+        this.silence(id,true);
+        voice = this.note(id,kind,pitch,volume,pan,false,0,type);
+        if (!voice) return;
+        voice.effect = true;
+        this.waves.set(id,voice);
+      }
+      const end = shapeWave(voice,action,volume,pan,join);
+      // stop() may be rescheduled while this loop is playing. There is
+      // always a finite end even if tracking stops sending frames.
+      voice.stopAt = undefined;
+      this.release(voice,.55,end-voice.started+.01);
+      return end+.56-now;
+    }
     this.silence(id,true);
     const play = (level,side,delay=0) => {
       const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay,type);
@@ -351,39 +384,7 @@ export class Orchestra {
     };
     const voice = play(volume,type==='flick' ? direction*.26 : 0);
     if (!voice) return;
-    if (type === 'wave') {
-      const rate = voice.source.playbackRate;
-      const start = voice.started;
-      const target = rateFor(pitch,voice.root);
-      // A body roll opens one sustained sample. Side waves travel in stereo
-      // and have a returning filter sweep that also works on mono speakers.
-      // The shaker's energy is concentrated in its first few milliseconds
-      // and higher frequencies. Keep the movement audible on that short hit.
-      const span = kit ? .055 : clamp(duration/1600,.34,.66);
-      if (variant==='side') {
-        const position = voice.position.pan;
-        if (position) {
-          position.setValueAtTime(clamp(pan+direction*(kit ? .08 : -.42),-.82,.82),start);
-          position.linearRampToValueAtTime(clamp(pan+direction*.68,-.82,.82),start+span);
-        }
-        const filter = voice.filter.frequency;
-        filter.setValueAtTime(kit ? 4400 : 1250,start);
-        filter.exponentialRampToValueAtTime(kit ? 9500 : 6200,start+span*.44);
-        filter.exponentialRampToValueAtTime(kit ? 3300 : 1350,start+span);
-        this.release(voice,.64,span+.09);
-        return;
-      }
-      const front = variant==='front';
-      if (front) {
-        const filter = voice.filter.frequency;
-        filter.setValueAtTime(kit ? 3900 : 980,start);
-        filter.exponentialRampToValueAtTime(kit ? 9200 : 5500,start+span);
-      }
-      const ratio = 2**(-direction*(kit ? .29 : (.8 + .9*power)/12));
-      rate.setValueAtTime(target*ratio,start);
-      rate.exponentialRampToValueAtTime(target,start+(front ? span : kit ? .116 : .24));
-      this.release(voice,front ? .88 : .75,front ? span+.24 : .44);
-    } else if (type === 'circle') {
+    if (type === 'circle') {
       this.release(voice,.72,.39);
       const first = play(volume*.33,-direction*.56,.155);
       const second = play(volume*.15,direction*.56,.31);

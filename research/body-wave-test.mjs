@@ -127,17 +127,22 @@ for (const kind of Object.keys(instruments)) {
   for (const [variant,direction] of [['front',1],['side',-1],['side',1]]) {
     const sound=new Orchestra();
     let count=0;
-    const param=()=>({values:[],setValueAtTime(v){this.values.push(v);},
+    const param=()=>({values:[],cancelScheduledValues(){},setValueAtTime(v){this.values.push(v);},
       exponentialRampToValueAtTime(v){this.values.push(v);},
       linearRampToValueAtTime(v){this.values.push(v);}});
-    const pan=param(),frequency=param(),rate=param();
+    const pan=param(),frequency=param(),rate=param(),gain=param();
     sound.note=(id,k,pitch)=>{
       count++;
-      return {started:0,root:pitch,position:{pan},filter:{frequency},source:{playbackRate:rate}};
+      return {started:0,kind:k,pitch,level:1,root:pitch,gain:{gain},position:{pan},filter:{frequency},source:{playbackRate:rate}};
     };
     sound.release=()=>{};
     sound.trajectory(0,kind,{type:'wave',variant,degree:2,direction,power:.7,duration:650},.3);
     assert.equal(count,1);
+    assert.equal(frequency.values.length,7);
+    for (let i=1;i<=5;i+=2) {
+      assert(frequency.values[i]>frequency.values[i-1] && frequency.values[i]>frequency.values[i+1]);
+      assert(gain.values[i+1]>gain.values[i] && gain.values[i+1]>gain.values[i+2]);
+    }
     if (variant==='front') {
       assert(rate.values[1]>rate.values[0] && frequency.values[1]>frequency.values[0]);
     } else {

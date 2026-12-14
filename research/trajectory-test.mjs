@@ -145,8 +145,10 @@ for(const kind of Object.keys(instruments)){
   audio.note=(id,k,pitch,gain,pan,sustain,delay)=>{
     const record={id,k,pitch,gain,pan,delay};
     calls.push(record);
-    return {root:pitch,started:0,filter:{frequency:{}},source:{playbackRate:{
-      setValueAtTime(v){record.from=v;},exponentialRampToValueAtTime(v){record.to=v;},
+    const control={setValueAtTime(){},cancelScheduledValues(){},
+      linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}};
+    return {kind:k,pitch,level:1,root:pitch,started:0,gain:{gain:control},position:{},filter:{frequency:control},source:{playbackRate:{
+      setValueAtTime(v){record.from=v;},exponentialRampToValueAtTime(v){record.to ??= v;},
     }}};
   };
   audio.release=(voice,tail,hold)=>{calls.at(-1).hold=hold;};
@@ -157,6 +159,7 @@ for(const kind of Object.keys(instruments)){
   };
   play('wave');
   assert(calls[0].from<calls[0].to);
+  assert(calls[0].hold>=2.25,'the last swell must finish before release');
   if (kind!=='kit') {
     for (const [degree,direction] of [[0,1],[4,-1]]) {
       audio.trajectory(4,kind,{type:'wave',direction,power:1,degree},0);
