@@ -92,6 +92,25 @@ kbd { font:500 13px/1 "Segoe UI",sans-serif; color:#e3e2ea; border:1px solid #ff
 .primary.stop:hover { background:#573633 }
 #message { padding:0 22px 19px; font-size:13px; color:var(--dim); line-height:1.65 }
 #message.error { color:#ffb8a6 }
+.gestures { border-top:1px solid var(--line); padding:15px 21px 19px }
+.gestureTitle { display:flex; gap:10px; align-items:baseline; margin-bottom:11px }
+.gestureTitle h2 { font-size:15px; font-weight:600 }
+.gestureTitle>span,#gestures small { font-size:12px; color:var(--dim); font-weight:400 }
+#gestures { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px }
+#gestures button { display:flex; align-items:center; justify-content:center; gap:10px; font-size:14px; font-weight:600; padding:10px 4px; background:#21232b; border:1px solid #ffffff12; text-align:left; --accent:#87dfd5 }
+#gestures [data-shape=circle] { --accent:#c1adff }
+#gestures [data-shape=flick] { --accent:#ffbf89 }
+#gestures svg { width:36px; height:30px; color:var(--accent); stroke-width:2.5 }
+#gestures small { display:block; margin-top:3px }
+#gestures button:hover { border-color:var(--accent) }
+#gestures button.active,#gestures button:active { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,#191a20); color:var(--accent) }
+@media(max-width:1050px) {
+  .gestures { padding:12px }
+  #gestures { gap:6px }
+  #gestures button { flex-direction:column; text-align:center; gap:2px; font-size:13px }
+  #gestures small { font-size:11px }
+  #gestures svg { height:24px }
+}
 #retryVision { color:var(--gold); background:#302922; font-size:14px }
 aside { padding:20px }
 .sectionTitle { margin-bottom:15px }

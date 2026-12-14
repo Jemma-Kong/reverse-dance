@@ -1,6 +1,7 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=9';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=10';
+import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
-import { Stage, colors } from './stage.mjs?v=8';
+import { Stage, colors } from './stage.mjs?v=10';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=5';
 import { createVision } from './vision.mjs?v=8';
 import { JointTracker } from './flow.mjs?v=3';
@@ -102,6 +103,7 @@ ui.testSound.onclick = async () => {
 
 function stopPlayer(player) {
   sound.silence(player.id);
+  player.effect = null;
   player.lastNote = null;
   player.activity = {};
   stage.highlight(player.id,null);
@@ -161,7 +163,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '抬手选音，放下收音。离开后回到画面即可继续，按 Esc 结束。');
+    '抬手选音高，在胸前画波浪、画圈或向侧面甩手。放下手臂收音。');
 }
 
 function choose(id) {
@@ -193,7 +195,10 @@ function choose(id) {
       const player = players[id];
       player.enabled[key] = !player.enabled[key];
       toggle.setAttribute('aria-checked', player.enabled[key]);
-      if (!player.enabled[key] && key === 'arm') endArm(player);
+      if (key === 'arm') {
+        session?.tracks?.[id]?.body.paths.forEach(path=>path.reset());
+        if (!player.enabled.arm) stopPlayer(player);
+      }
       audioStatus('');
     };
     row.append(toggle);
@@ -290,12 +295,41 @@ function endArm(player) {
   stage.highlight(player.id,null);
 }
 
+function playTrajectory(player,action) {
+  if (!action || player.muted || !player.enabled.arm) return;
+  const {type,direction} = action;
+  const label = type==='wave' ? 'Wave' : type==='circle' ?
+    (direction<0 ? '↻ 画圈' : '↺ 画圈') : (direction>0 ? '甩手 →' : '← 甩手');
+  const now = performance.now();
+  player.effect = {type,label,until:now+690,hold:now+({wave:310,circle:245,flick:125})[type]};
+  sound.arm(player.id,player.kind,null);
+  sound.trajectory(player.id,player.kind,action,pan(player.id));
+  flash(player,'arm',label);
+}
+
+for (const button of ui.gestures.children) button.onclick = async () => {
+  const player = players[selected];
+  if (audioBlocked(player,'arm')) return;
+  const revision = ++previewId;
+  audioStatus('');
+  try {
+    await sound.start([player.kind]);
+    if (revision!==previewId || audioBlocked(player,'arm')) return;
+    if (session) session.sounds[player.id]='ready';
+    const type=button.dataset.shape;
+    playTrajectory(player,{type,degree:player.lastNote ?? 2,power:.8,direction:type==='circle' ? -1 : 1});
+  } catch (error) {
+    if (revision===previewId) audioStatus(error.message,true);
+  }
+};
+
 function moveArm(player, gesture) {
   if (!gesture || player.kind === 'kit' || player.muted || !player.enabled.arm) {
     endArm(player);
     return;
   }
   const changed = player.lastNote !== gesture.degree;
+  if (player.effect?.hold > performance.now() && session) return;
   // Do not replay a decayed piano or harp sample merely because the hand is still up.
   if (changed || sound.leads.has(player.id)) {
     sound.arm(player.id,player.kind,gesture,pan(player.id));
@@ -315,8 +349,16 @@ function trigger(player, part, power = .75, side = 0) {
 
 setInterval(() => {
   const now = performance.now();
+  for (const button of ui.gestures.children) {
+    button.classList.toggle('active', players.some(p=>p.effect?.until>now && p.effect.type===button.dataset.shape));
+  }
   for (const player of players) {
     const active = Object.entries(player.activity).filter(([,a]) => a.until > now);
+    if (player.effect?.until>now) {
+      const arm = active.find(([key])=>key==='arm');
+      if (arm) arm[1]={text:player.effect.label};
+      else active.unshift(['arm',{text:player.effect.label}]);
+    }
     player.row.classList.toggle('playing', active.length>0 && !player.muted);
     const role = player.kind === 'kit' ? '鼓手 · ' : '';
     const status = session?.sounds[player.id];
@@ -373,11 +415,24 @@ ui.strings.onpointerdown = event => {
   if (session || players[selected].kind === 'kit' || event.button !== 0) return;
   ui.strings.setPointerCapture(event.pointerId);
   playManual(stage.gesture(event),event.pointerId);
+  if (manual) {
+    manual.path = new HandPath();
+    manual.path.update(stage.pointer(event),event.timeStamp);
+  }
 };
 ui.strings.onpointermove = event => {
   if (manual?.key !== event.pointerId) return;
   manual.gesture = stage.gesture(event);
-  if (manual.ready) moveArm(manual.player,manual.gesture);
+  const action = manual.path?.update(stage.pointer(event),event.timeStamp);
+  if (manual.ready) {
+    if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
+    else moveArm(manual.player,manual.gesture);
+  }
+};
+ui.strings.onpointerup = event => {
+  if (manual?.key !== event.pointerId || !manual.ready) return;
+  const action = manual.path?.update(stage.pointer(event),event.timeStamp+85);
+  if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
 };
 ui.strings.onlostpointercapture = event => {
   if (manual?.key === event.pointerId) endManual(true);
@@ -425,6 +480,7 @@ function resetBinding() {
   }
   session.bound = false;
   session.tracks = [];
+  stage.trails.clear();
   ui.mode.textContent = '等待入镜';
   ui.tip.textContent = '请让双肩和手腕入镜';
   message(players.length === 1 ? (drummer() ? '先放下双手，再轮流抬至肩高。' : '入镜后抬手到肩膀高度即可演奏。') : '首次入镜时，按画面从左到右分配乐器。');
@@ -522,8 +578,13 @@ function updateLive(landmarks, time) {
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
     if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
-    if (!isDrummer) moveArm(player,result.arm);
-    for (const event of result.events) trigger(player,event.part,event.power,event.side);
+    if (result.trajectory) playTrajectory(player,result.trajectory);
+    else if (!isDrummer) moveArm(player,result.arm);
+    for (const event of result.events) {
+      if (event.part==='arm' && player.effect?.hold>time) continue;
+      trigger(player,event.part,event.power,event.side);
+    }
+    if (player.effect?.until>time) names[id]+=' · '+player.effect.label;
   }
   const lost = state.tracks.some(track=>track.paused);
   ui.tip.textContent = lost ? (band.length === 1 ? '回到镜头前即可继续' : '暂时失去跟踪的舞者入镜后会自动恢复') :

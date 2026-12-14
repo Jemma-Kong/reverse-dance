@@ -1,4 +1,5 @@
 import { createLandingDetector } from './landing.mjs';
+import { HandPath } from './trajectory.mjs';
 
 export const edges = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],
   [12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
@@ -128,6 +129,8 @@ export class BodyController {
     this.floorScale = pose.scale;
     this.hipRest = pose.hips.y;
     this.handFilter = new OneEuro();
+    this.paths = [new HandPath(),new HandPath()];
+    this.nextEffect = -Infinity;
     this.headFilter = new OneEuro();
     this.coreFilter = new OneEuro();
     this.readyAt = [null, null];
@@ -157,6 +160,19 @@ export class BodyController {
     }
 
     const wrists = [points[15],points[16]];
+    let trajectory = null;
+    for (const [side,wrist] of wrists.entries()) {
+      const elbow = points[13+side];
+      const point = visible(wrist) ? {
+        x:(shoulders.x-wrist.x)*aspect/scale,
+        y:(shoulders.y-wrist.y)/scale,
+        elbow:visible(elbow) ? (shoulders.y-elbow.y)/scale : null,
+      } : null;
+      const action = this.paths[side].update(point,time);
+      if (action && time>=this.nextEffect && (!trajectory || action.power>trajectory.power))
+        trajectory = {...action,side};
+    }
+    if (trajectory) this.nextEffect = time+220;
     const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
     let arm = null;
     if (drummer) {
@@ -235,6 +251,6 @@ export class BodyController {
     if (change) this.didChange = true;
     if (!bothUp) this.didChange = false;
     this.lastFrame = time;
-    return {arm, events, change, feetVisible:feet.some(Boolean)};
+    return {arm, trajectory, events, change, feetVisible:feet.some(Boolean)};
   }
 }

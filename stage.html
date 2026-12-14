@@ -71,8 +71,25 @@
             </button>
           </div>
         </div>
-        <p id="message" role="status">点「试音」检查声音。单人模式下，入镜后抬手到肩膀高度即可发声。</p>
+        <p id="message" role="status">抬手选音高，手腕轨迹改变声音。可以先点下方「手势试音」听区别。</p>
         <p id="audioStatus" role="status" hidden></p>
+        <section class="gestures" aria-label="手势与声音">
+          <div class="gestureTitle"><h2>手势试音</h2><span>跟着图示做，也可点按试听</span></div>
+          <div id="gestures">
+            <button type="button" data-shape="wave">
+              <svg viewBox="0 0 48 32" aria-hidden="true"><path d="M3 18C10-12 17 44 25 16S39 38 45 11"/><circle cx="45" cy="11" r="2"/></svg>
+              <span>Wave · 滑音<small>横移时上下起伏</small></span>
+            </button>
+            <button type="button" data-shape="circle">
+              <svg viewBox="0 0 48 32" aria-hidden="true"><path d="M34 11a12 12 0 1 0 1 8m-8-9 8 2 1-8"/></svg>
+              <span>画圈 · 回声<small>胸前画一整圈</small></span>
+            </button>
+            <button type="button" data-shape="flick">
+              <svg viewBox="0 0 48 32" aria-hidden="true"><path d="M4 24Q24 26 42 7M30 8l12-1-2 11M8 17l10-1M13 10h9"/></svg>
+              <span>甩手 · 重音<small>快速横甩后停住</small></span>
+            </button>
+          </div>
+        </section>
       </section>
       <aside>
         <div class="sectionTitle">

@@ -203,11 +203,17 @@ export class Orchestra {
 
   silence(id) {
     for (const voice of this.voices) {
-      if (id === undefined || voice.id === id) this.release(voice, .075);
+      if (id !== undefined && voice.id !== id) continue;
+      if (voice.started > this.context.currentTime) {
+        voice.source.stop(this.context.currentTime);
+      } else {
+        if (voice.effect) voice.released = false;
+        this.release(voice, .075);
+      }
     }
   }
 
-  note(id, kind, pitch, velocity, pan, sustained = false) {
+  note(id, kind, pitch, velocity, pan, sustained = false, delay = 0) {
     const ctx = this.context;
     if (ctx?.state !== 'running') return;
     const pitches = roots[kind];
@@ -216,7 +222,7 @@ export class Orchestra {
     const key = kind + index;
     const buffer = this.buffers.get(key);
     if (!buffer) return;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + delay;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     const root = pitches[index];
@@ -287,6 +293,38 @@ export class Orchestra {
     const voice = this.note('preview', kind, note, .8, 0);
     if (!voice) throw new Error('试音未能启动，请再点一次「试音」。');
     this.release(voice, .32, .78);
+  }
+
+  // Articulate one height-selected note from the current BWV 846 harmony.
+  // Echoes repeat that same sample with decreasing gain and mirrored panning.
+  trajectory(id, kind, {type,degree,power,direction}, pan = 0) {
+    const kit = kind === 'kit';
+    const tones = harmony[this.bar].tones;
+    const pitch = kit ? (type==='wave' ? 2 : Number(degree>=2)) : pitchFor(kind,tones[degree]);
+    const volume = (.44 + .37*power)*(kind==='cello' ? .77 : 1);
+    const play = (level,side,delay=0) => {
+      const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay);
+      if (voice) voice.effect = true;
+      return voice;
+    };
+    const voice = play(volume,type==='flick' ? direction*.26 : 0);
+    if (!voice) return;
+    if (type === 'wave') {
+      const rate = voice.source.playbackRate;
+      const start = voice.started;
+      const target = rateFor(pitch,voice.root);
+      const from = tones[degree-direction] ?? (tones[degree]-12*direction);
+      const ratio = kit ? 2**(-direction*.65) : rateFor(from,tones[degree]);
+      rate.setValueAtTime(target*ratio,start);
+      rate.exponentialRampToValueAtTime(target,start+(kit ? .116 : .29));
+      this.release(voice,.34,.42);
+    } else if (type === 'circle') {
+      play(volume*.54,-direction*.56,.155);
+      play(volume*.28,direction*.56,.31);
+    } else {
+      voice.filter.frequency.value = 13500;
+      this.release(voice,.066,.086);
+    }
   }
 
   accent(id, kind, part, power, pan = 0, side = 0) {

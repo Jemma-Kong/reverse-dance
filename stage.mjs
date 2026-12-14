@@ -1,4 +1,4 @@
-import { edges, visible } from './motion.mjs?v=5';
+import { edges, visible } from './motion.mjs';
 
 export const colors = ['#ffcb89','#bbabff','#8be6e2','#ffa69c','#9ae4bc','#d7d5ff'];
 const palette = ['#84ded5','#9ed1ff','#bca7ff','#f0abcc','#ffcd8e'];
@@ -12,6 +12,7 @@ export class Stage {
     this.ctx = ui.strings.getContext('2d');
     this.dynamic = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.highlights = new Map();
+    this.trails = new Map();
     this.keys = keyNames.map((key, degree) => {
       const el = document.createElement('kbd');
       el.textContent = key;
@@ -49,6 +50,7 @@ export class Stage {
   }
 
   showCamera(enabled) {
+    this.trails.clear();
     this.camera = enabled;
     this.showInstrument(this.drums);
     this.ui.surface.classList.toggle('camera', enabled);
@@ -66,7 +68,7 @@ export class Stage {
     this.ui.surface.classList.toggle('drums', showPads);
     this.ui.drumPads.hidden = !showPads;
     this.ui.introTitle.textContent = drums ? '用身体，带动节奏' : '用身体，弹出第一声';
-    this.ui.introText.textContent = drums ? '点下方试音，或左右手轮流抬到肩高' : '按住琴弦上下滑动，或用 A S D F G 试奏';
+    this.ui.introText.textContent = drums ? '点下方试音，或左右手轮流抬到肩高' : '按住琴弦画波浪、画圈，或用 A S D F G 试奏';
   }
 
   highlight(id, degree) {
@@ -76,6 +78,12 @@ export class Stage {
       key.classList.toggle('on', Array.from(this.highlights.values()).includes(i));
     }
     this.invalidate();
+  }
+
+  pointer(event) {
+    const rect = this.ui.strings.getBoundingClientRect();
+    return {x:(event.clientX-rect.left-rect.width/2)*2.1/rect.height,
+      y:(.65-(event.clientY-rect.top)/rect.height)*2.1};
   }
 
   gesture(event) {
@@ -151,6 +159,30 @@ export class Stage {
     c.globalAlpha = 1;
   }
 
+  drawWrist(id, joint, point, x, y, now) {
+    const key = id*2+joint-15;
+    const points = this.trails.get(key) || [];
+    const previous = points.at(-1);
+    if (!visible(point) || (previous && (now-previous.time>180 ||
+        Math.hypot(previous.x-point.x,previous.y-point.y)>.38))) points.length=0;
+    if (!visible(point)) return;
+    points.push({x:point.x,y:point.y,time:now});
+    while (now-points[0].time>390) points.shift();
+    this.trails.set(key,points);
+    const c = this.ctx;
+    c.save();
+    for (let i=1;i<points.length;i++) {
+      const strength = 1-(now-points[i].time)/400;
+      c.globalAlpha = strength*.78;
+      c.lineWidth = 1+3*strength;
+      c.beginPath();
+      c.moveTo(x(points[i-1]),y(points[i-1]));
+      c.lineTo(x(points[i]),y(points[i]));
+      c.stroke();
+    }
+    c.restore();
+  }
+
   drawPoses(poses, ids, instruments, guideDuo = false) {
     const {width, height, ctx:c} = this;
     const video = this.ui.cameraFeed;
@@ -158,6 +190,7 @@ export class Stage {
     const w = video.videoWidth*scale, h = video.videoHeight*scale;
     const x = p => width/2 + (.5-p.x)*w;
     const y = p => height/2 + (p.y-.5)*h;
+    const now = performance.now();
     c.clearRect(0,0,width,height);
     c.lineCap = 'round';
     c.lineWidth = 2;
@@ -191,6 +224,9 @@ export class Stage {
       const color = colors[id];
       const p = pose.points;
       c.strokeStyle = color;
+      if (this.dynamic) {
+        for (const joint of [15,16]) this.drawWrist(id,joint,p[joint],x,y,now);
+      }
       c.globalAlpha = .72;
       c.beginPath();
       for (const [a,b] of edges) {
