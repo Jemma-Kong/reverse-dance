@@ -138,7 +138,19 @@ function perform(kind,variant,options={}) {
   const body=new BodyController(pose(variant,0,options));
   for (let t=0;t<6000;t+=options.step??40) {
     const now=sound.context.currentTime=t/1000;
-    const input=pose(variant,Math.min(t,options.freezeAt ?? Infinity),options);
+    let input=pose(variant,Math.min(t,options.freezeAt ?? Infinity),options);
+    if (options.dropout && t===800) {
+      input.points[options.dropout].visibility=0;
+      input=describe(input.points,input.aspect);
+    }
+    if (options.lift || options.amplitude) {
+      const base=pose(variant,0,options);
+      for (const [i,p] of input.points.entries()) {
+        p.y-=(options.lift??0)*Math.min(1,t/300);
+        p.z=base.points[i].z+(p.z-base.points[i].z)*(options.amplitude??1);
+      }
+      input=describe(input.points,input.aspect);
+    }
     const {waveMotion:frame,trajectory}=body.update(input,t,kind==='kit');
     sound.followRoll(0,kind,frame,.1);
     if (!frame) continue;
@@ -199,4 +211,24 @@ for (const kind of ['front','side']) {
   assert(r.heard.length<=4);
 }
 for (const kind of ['back','reverse','nod','still']) assert.equal(perform('harp',kind).heard.length,0);
+for (const dropout of [0,23,25]) {
+  const r=perform('piano','front',{dropout});
+  assert.deepEqual(r.phases,[1,2,3]);
+  assert.equal(r.runs,1);
+}
+const play=options=>perform('piano','front',options).heard;
+const spread=voices=>Math.max(...voices.map(v=>v.pitch))-Math.min(...voices.map(v=>v.pitch));
+const interval=voices=>(voices.at(-1).started-voices[0].started)/(voices.length-1);
+assert(play({lift:.06})[0].pitch>play({lift:-.06})[0].pitch);
+assert(spread(play({amplitude:1.4}))>spread(play({amplitude:.77})));
+assert(interval(play({duration:850}))<interval(play({duration:1800})));
+// Hold the top of a high roll for several seconds, then come back to rest.
+const standing=new BodyController(pose('front',0));
+for (let t=0;t<4800;t+=40) {
+  const p=pose('front',t);
+  const lift=.075*Math.max(0,Math.min(1,t/300,(3500-t)/380));
+  for(const pt of p.points) pt.y-=lift;
+  const result=standing.update(describe(p.points,p.aspect),t);
+  assert(!result.events.some(e=>e.part==='core'));
+}
 console.log('Body waves:',positives,'positive and',negatives,'negative synthetic streams, 3 dancers, 6 instruments, timed runs and interruptions passed.');

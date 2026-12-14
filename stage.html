@@ -71,10 +71,30 @@
             </button>
           </div>
         </div>
-        <p id="message" role="status">抬手即响，换个高度稍停就能换音。试身体 Wave 时，让头、双肩和胯都入镜，最好能看到膝盖。</p>
+        <div class="flowControls">
+          <div>
+            <button id="bed" type="button" aria-pressed="false" title="摄像头开启后自动持续演奏，可随时关闭">播放底音</button>
+            <label>弦乐<input type="range" id="bedMix" min="0" max="100" value="32" aria-label="弦乐底音音量"></label>
+          </div>
+          <button id="protect" type="button" aria-pressed="true" title="每位舞者独立保护，Wave 或画圈收尾时暂时忽略其他动作">完整奏完 · 开</button>
+        </div>
+        <p id="message" role="status">开摄像头后，弦乐轻声铺底。抬高手臂提高音区，动作越大起伏越宽，动作越快音符越密。</p>
         <p id="audioStatus" role="status" hidden></p>
         <section class="gestures" aria-label="手势与声音">
-          <div class="gestureTitle"><h2>动作试音</h2><span id="waveReadout">点「前 Wave」试听逐键起伏的钢琴</span></div>
+          <div class="gestureTitle"><h2>动作试音</h2><span id="waveReadout">点「前 Wave」试听当前乐器</span></div>
+          <div id="motionLevels" hidden>
+            <label>高度<progress id="heightMeter" max="1" value="0"></progress></label>
+            <label>幅度<progress id="extentMeter" max="1" value="0"></progress></label>
+            <label>速度<progress id="speedMeter" max="1" value="0"></progress></label>
+          </div>
+          <details class="demoControls">
+            <summary>模拟动作参数<span>仅影响按钮试音</span></summary>
+            <div>
+              <label>高度<input type="range" id="demoHeight" value="50" aria-label="试音高度"></label>
+              <label>幅度<input type="range" id="demoRange" value="62" aria-label="试音幅度"></label>
+              <label>速度<input type="range" id="demoSpeed" value="50" aria-label="试音速度"></label>
+            </div>
+          </details>
           <div id="gestures">
             <button type="button" data-shape="front" title="头前探奏出第一组音，胸前送时进入高音区，胯跟上时逐音回落">
               <svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="21" cy="5" r="3"/><path d="M20 11c16 0 13 8 3 9s-10 6-2 9M29 5h11m-4-4 4 4-4 4"/></svg>

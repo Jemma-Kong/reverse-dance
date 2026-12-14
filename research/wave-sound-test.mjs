@@ -59,10 +59,10 @@ for (const data of [bank,null]) {
         }
         if (kind==='piano' && variant && degree===2) {
           const notes=voices.map(v=>v.pitch);
-          assert.deepEqual(notes.slice(0,8),[60,62,64,62,60,62,64,62]);
-          assert.deepEqual(notes.slice(8,18),[65,67,69,71,69,67,65,67,69,71]);
-          assert.equal(notes.at(-1),60);
-          assert.equal(notes.length,28);
+          const byPhase=n=>sound.waves.get(1).notes.filter(x=>x.phase===n).map(x=>x.pitch);
+          assert(Math.max(...byPhase(2))>Math.max(...byPhase(1)));
+          assert.equal(notes.at(-1),notes[0]);
+          assert(notes.length>=14);
         }
         if (kind==='kit') assert(voices.every(v=>v.pitch===2 && v.source.playbackRate.value===1));
         ctx.currentTime=.1;
@@ -97,5 +97,24 @@ for (const data of [bank,null]) {
   sound.setBar(1);
   assert.equal(sound.waves.size,0);
   assert(second.lastVoice.source.end<1.2);
+  ctx.currentTime=2;
+  sound.startBed();
+  const sustained=[...sound.bed];
+  assert.equal(sustained.length,2);
+  assert(sustained.every(v=>v.source.loop && v.kind==='cello'));
+  sound.startBed();
+  assert.equal(sustained[0],sound.bed[0]);
+  ctx.currentTime=2.4;
+  sound.shapeBed({height:.84,extent:.72,speed:.44});
+  assert(sustained[1].filter.frequency.events.some(([,f])=>f>920));
+  sound.silence(0);
+  assert(sustained.every(v=>v.source.end===undefined));
+  sound.setBar(2);
+  assert(sustained.every(v=>v.source.end<2.6));
+  assert.deepEqual(sound.bed.map(v=>v.pitch),[47,62]);
+  const current=sound.bed;
+  sound.stopBed();
+  assert(current.every(v=>v.source.end<3.1));
+  assert.equal(sound.bed.length,0);
 }
 console.log('Discrete attacks, piano contours, recorded instrument identity, cancellation and switching passed on both banks.');

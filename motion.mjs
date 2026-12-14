@@ -128,6 +128,7 @@ export function createTrack(pose, time) {
 export class BodyController {
   constructor(pose) {
     this.floorScale = pose.scale;
+    this.standingY = pose.shoulders.y;
     this.hipRest = pose.hips.y;
     this.handFilter = new OneEuro();
     this.paths = [new HandPath(),new HandPath()];
@@ -164,13 +165,45 @@ export class BodyController {
 
     const wrists = [points[15],points[16]];
     const bodyOn = enabled.core !== false;
-    const front = this.front.update(bodyOn ? frontPose(pose,visible) : null,time);
-    const sideWave = this.sideWave.update(bodyOn ? sidePose(pose,visible) : null,time);
+    const forward=bodyOn ? frontPose(pose,visible) : null;
+    const lateral=bodyOn ? sidePose(pose,visible) : null;
+    const front = this.front.update(forward,time);
+    const sideWave = this.sideWave.update(lateral,time);
+    // A single roll can move on both axes. Keep its original direction
+    // from the first attack instead of restarting when the estimates cross.
+    if (this.front.stage && this.sideWave.stage) {
+      const other=this.front.start<=this.sideWave.start ? this.sideWave : this.front;
+      other.stage=0;
+    }
     const bodyWave = sideWave || front;
     const leading = this.sideWave.stage > this.front.stage ? this.sideWave : this.front;
     const waveMotion = bodyWave ? {...bodyWave,phase:3,follow:1,started:time-bodyWave.duration} :
       leading.motion();
-    if (waveMotion) waveMotion.degree = enabled.arm === false ? 2 : this.degree ?? 2;
+    if (waveMotion) {
+      waveMotion.degree = enabled.arm === false ? 2 : this.degree ?? 2;
+      const detector=waveMotion.variant==='front' ? this.front : this.sideWave;
+      const {filtered:f,rest:b}=detector;
+      const coords=detector===this.front ? ['head','chest','hip'] : ['head','lean','shoulder'];
+      const offsets=coords.map(k=>f[k]===null ? 0 : f[k]-b[k]);
+      const high=enabled.arm===false ? [] : wrists.filter(visible).map(w=>(shoulders.y-w.y)/scale);
+      const raised=Math.max(...high);
+      const level=raised>-.62 ? clip((raised+.55)/1.45) : clip(.5+(this.standingY-shoulders.y)/this.floorScale);
+      const old=this.roll;
+      const same=old && old.variant===waveMotion.variant && Math.abs(old.start-waveMotion.started)<1;
+      const delta=same ? Math.hypot(...offsets.map((x,i)=>x-old.offsets[i])) : 0;
+      const smoothing=1-Math.exp(-Math.max(0,dt)/115);
+      const velocity=clip((1000*delta/Math.max(16,dt)-.12)/2.4);
+      waveMotion.height=same ? old.height+(level-old.height)*smoothing : level;
+      const displacement=Math.max(...offsets.map(Math.abs));
+      waveMotion.extent=Math.max(same ? old.extent : 0,clip((displacement-.065)/.235));
+      waveMotion.speed=same ? old.speed+(velocity-old.speed)*smoothing : .48;
+      this.roll={variant:waveMotion.variant,start:waveMotion.started,offsets,
+        height:waveMotion.height,extent:waveMotion.extent,speed:waveMotion.speed};
+    } else {
+      this.roll=null;
+      if (Math.abs(shoulders.y-this.standingY)<this.floorScale*.16)
+        this.standingY+=(shoulders.y-this.standingY)*Math.min(.05,dt/3000);
+    }
     if (bodyWave) {
       // One gesture can move both shoulders and wrists. Do not repeat it
       // on another axis or count the trailing motion as a wrist flourish.
@@ -196,7 +229,7 @@ export class BodyController {
         trajectory = {...action,side};
     }
     if (bodyWave) {
-      trajectory = {...bodyWave,degree:enabled.arm === false ? 2 : this.degree ?? 2};
+      trajectory = {...waveMotion};
       this.nextEffect = time+440;
     } else if (trajectory) this.nextEffect = time+220;
     const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
@@ -282,7 +315,9 @@ export class BodyController {
       this.lowered = true;
     }
     if (depth < .075) this.lowered = false;
-    if (!this.lowered && dt < 340) this.hipRest += (hips.y-this.hipRest)*Math.min(.06, dt/2400);
+    // A prolonged high pose must not make returning upright count as a dip.
+    if (!rolling && !this.lowered && Math.abs(hips.y-this.hipRest)<this.floorScale*.15 && dt<340)
+      this.hipRest += (hips.y-this.hipRest)*Math.min(.06, dt/2400);
 
     const bothUp = !drummer && raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
     if (!bothUp || dt > 340) this.bothSince = undefined;

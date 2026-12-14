@@ -101,6 +101,9 @@ export class Orchestra {
     this.voices = new Set();
     this.leads = new Map();
     this.waves = new Map();
+    this.protect = true;
+    this.bed = [];
+    this.bedLevel = .32;
     this.volume = .64;
     this.mixGain = 1;
     this.bar = 0;
@@ -218,8 +221,57 @@ export class Orchestra {
   }
 
   setBar(index) {
+    const sustaining=this.bed.length>0;
     this.bar = (index + harmony.length) % harmony.length;
     this.silence();
+    if (sustaining) this.startBed();
+  }
+
+  // Sustain the two left-hand notes of the selected BWV 846 measure.
+  // Move the lower one down an octave into the cello register.
+  // This layer has no metronome, timer, or attack on every pose frame.
+  startBed() {
+    if (this.bed.length) return;
+    const [lo,hi]=harmony[this.bar].tones;
+    for (const [i,pitch] of [lo-12,hi].entries()) {
+      const v=this.note('bed','cello',pitch,0,i ? .19 : -.19,true,0,'bed');
+      if (!v) {
+        this.stopBed();
+        throw new Error('弦乐底音未能启动，请点「播放底音」重试。');
+      }
+      this.bed.push(v);
+    }
+    this.bedAt=-Infinity;
+    this.shapeBed();
+  }
+
+  stopBed() {
+    for (const v of this.bed) this.release(v,.65);
+    this.bed=[];
+  }
+
+  shapeBed(motion) {
+    if (!this.bed.length) return;
+    const now=this.context.currentTime;
+    if (motion && now-this.bedAt<.065) return;
+    this.bedAt=now;
+    const height=motion?.height ?? .45;
+    const energy=motion ? clamp(motion.extent*.7+motion.speed*.3,0,1) : 0;
+    for (const [i,v] of this.bed.entries()) {
+      const idle=v.level*this.bedLevel*(i ? .185 : .36);
+      const open=i ? .8*height : -.18;
+      const smooth=(p,base,active)=>{
+        p.cancelScheduledValues(now);
+        p.setTargetAtTime(active,now,motion ? .14 : .38);
+        if (motion) p.setTargetAtTime(base,now+.34,.63);
+      };
+      smooth(v.gain.gain,idle,idle*(1+open*energy));
+      smooth(v.filter.frequency,920,920+(350+1450*height)*energy);
+    }
+  }
+
+  protected(player) {
+    return this.protect && player.effect?.lockedUntil>this.context?.currentTime;
   }
 
   release(voice, tail = .1, minimum = 0) {
@@ -235,6 +287,7 @@ export class Orchestra {
   }
 
   silence(id, effectsOnly = false) {
+    if (!effectsOnly && (id===undefined || id==='bed')) this.bed=[];
     if (id===undefined) this.waves.clear();
     else this.waves.delete(id);
     for (const voice of this.voices) {
@@ -316,6 +369,7 @@ export class Orchestra {
       return;
     }
     const { degree, force, openness } = gesture;
+    this.shapeBed({height:degree/4,extent:openness,speed:force});
     const tones = harmony[this.bar].tones;
     const pitch = pitchFor(kind, tones[degree]);
     const volume = (.29 + .31 * force) * (kind === 'cello' ? .78 : 1);
@@ -360,6 +414,7 @@ export class Orchestra {
       return;
     }
     const now=this.context.currentTime;
+    if (frame.extent!=null) this.shapeBed(frame);
     if (!frame.variant && run && !run.variant && run.kind===kind && run.degree===frame.degree &&
         now-run.first<.28) return run.stopAt-now;
     const continuing=run?.live && !preview && run.kind===kind &&
@@ -388,8 +443,11 @@ export class Orchestra {
       this.release(voice,tail,hold);
     };
     if (preview) {
-      for (const point of rollPreview)
-        advanceWave(run,{...frame,...point},pan,now+point.at,play);
+      const scale=1.32-.64*(frame.speed ?? .5);
+      for (const point of rollPreview) {
+        const at=now+point.at*scale;
+        advanceWave(run,{...frame,...point,scale},pan,at,play);
+      }
     } else advanceWave(run,frame,pan,now,play);
     return Math.max(0,run.stopAt-now);
   }
@@ -401,6 +459,7 @@ export class Orchestra {
     const tones = harmony[this.bar].tones;
     const pitch = kit ? Number(degree>=2) : pitchFor(kind,tones[degree]);
     const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
+    this.shapeBed({height:degree/4,extent:power,speed:type==='flick' ? 1 : .5});
     this.silence(id,true);
     const play = (level,side,delay=0) => {
       const voice = this.note(id,kind,pitch,level,clamp(pan+side,-.64,.64),false,delay,type);

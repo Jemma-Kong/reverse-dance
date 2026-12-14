@@ -3,6 +3,14 @@
 const mid = (a,b) => ({x:(a.x+b.x)/2, z:(a.z+b.z)/2});
 const clamp = x => Math.max(0,Math.min(1,x));
 
+// Hold the last real stage through a brief landmark dropout. Do not
+// invent a new peak from an interpolated joint or bridge a longer gap.
+function gap(detector,time) {
+  detector.missing=true;
+  if (!detector.stage || time-detector.last>180) detector.reset();
+  return null;
+}
+
 export function frontPose({points:p,aspect,scale,hipsVisible}, visible) {
   if (!hipsVisible || !visible(p[0])) return null;
   const nose = p[0], chest = mid(p[11],p[12]), hips = mid(p[23],p[24]);
@@ -50,12 +58,13 @@ export class FrontWave {
   }
 
   update(sample, time) {
-    if (!sample) { this.reset(); return null; }
+    if (!sample) return gap(this,time);
     if (time <= this.last) return null;
     const dt = time-this.last;
     this.last = time;
-    if (dt > 315 || !this.rest || Math.abs(sample.turn-this.rest.turn) > .36 ||
-        (sample.hip === null) !== (this.rest.hip === null)) {
+    const lost=this.missing && dt>180;
+    this.missing=false;
+    if (dt > 315 || lost || !this.rest || Math.abs(sample.turn-this.rest.turn) > .36) {
       this.rest = {...sample};
       this.filtered = {...sample};
       this.stage = 0;
@@ -64,9 +73,13 @@ export class FrontWave {
       return null;
     }
     const f = this.filtered, base = this.rest;
+    // Knee visibility often flickers at the bottom of a phone frame.
+    // Keep the head/chest calibration and use the torso-only finish.
+    if (sample.hip===null) f.hip=base.hip=null;
+    if (!this.stage && base.hip===null && sample.hip!==null) f.hip=base.hip=sample.hip;
     const alpha = 1-Math.exp(-dt/54);
     for (const key of ['head','chest','hip','turn']) {
-      if (sample[key] !== null) f[key] += alpha*(sample[key]-f[key]);
+      if (sample[key] !== null && f[key]!==null) f[key] += alpha*(sample[key]-f[key]);
     }
     const head = f.head-base.head, chest = f.chest-base.chest;
     const hip = f.hip === null ? null : f.hip-base.hip;
@@ -153,11 +166,13 @@ export class SideWave {
   }
 
   update(sample,time) {
-    if (!sample) { this.reset(); return null; }
+    if (!sample) return gap(this,time);
     if (time <= this.last) return null;
     const dt = time-this.last;
     this.last = time;
-    if (dt>315 || !this.rest) {
+    const lost=this.missing && dt>180;
+    this.missing=false;
+    if (dt>315 || lost || !this.rest) {
       this.rest = {...sample};
       this.filtered = {...sample};
       this.ready = time+130;

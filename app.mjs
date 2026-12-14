@@ -1,5 +1,4 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=15';
-import { rollPreview } from './wave-sound.mjs';
+import { Orchestra, harmony, instruments } from './audio.mjs?v=16';
 import { HandPath } from './trajectory.mjs';
 import { createTrack, describe, assign, trackPose } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
@@ -41,6 +40,7 @@ function audioStatus(text, error = false) {
 const interrupted = '音频已暂停，点顶部「试音」恢复。';
 sound.onState = state => {
   if (state === 'interrupted' || state === 'suspended') {
+    stopBed();
     audioStatus(interrupted,true);
     if (session) players.forEach(stopPlayer);
   } else if (state === 'running' && ui.audioStatus.textContent === interrupted) {
@@ -137,6 +137,43 @@ function updateVolume(value) {
 }
 ui.volume.oninput = () => updateVolume(Number(ui.volume.value)/100);
 ui.mute.onclick = () => updateVolume(sound.volume === 0 ? previousVolume : 0);
+
+let bedRequest=0, autoBed=true;
+function bedButton(active) {
+  ui.bed.setAttribute('aria-pressed',String(active));
+  ui.bed.textContent=active ? '停止底音' : '播放底音';
+}
+function stopBed() {
+  bedRequest++;
+  sound.stopBed();
+  bedButton(false);
+}
+async function startBed() {
+  const request=++bedRequest;
+  bedButton(true);
+  try {
+    await sound.start(['cello']);
+    if (request===bedRequest) sound.startBed();
+  } catch (error) {
+    if (request!==bedRequest) return;
+    stopBed();
+    audioStatus(error.message,true);
+  }
+}
+ui.bed.onclick=()=>{
+  autoBed=ui.bed.getAttribute('aria-pressed')!=='true';
+  if (autoBed) return startBed();
+  stopBed();
+};
+ui.bedMix.oninput=()=>{
+  sound.bedLevel=Number(ui.bedMix.value)/100;
+  sound.shapeBed();
+};
+ui.protect.onclick=()=>{
+  sound.protect=!sound.protect;
+  ui.protect.setAttribute('aria-pressed',String(sound.protect));
+  ui.protect.textContent=sound.protect ? '完整奏完 · 开' : '完整奏完 · 关';
+};
 
 function changeMeasure(delta) {
   if (!leader()) return;
@@ -329,6 +366,8 @@ function playTrajectory(player,action) {
   sound.arm(player.id,player.kind,null);
   const tail = sound.trajectory(player.id,player.kind,action,pan(player.id));
   if (tail) player.effect.until = now+tail*1000;
+  if (type==='wave' || type==='circle')
+    player.effect.lockedUntil=sound.context.currentTime+(tail ?? 1.19);
   flash(player,part,label);
 }
 
@@ -345,7 +384,9 @@ for (const button of ui.gestures.children) button.onclick = async () => {
     if (revision!==previewId || audioBlocked(player,part)) return;
     if (session) session.sounds[player.id]='ready';
     playTrajectory(player,{type:body ? 'wave' : shape,variant:body ? shape : undefined,part,
-      degree:player.lastNote ?? 2,power:.8,direction:shape==='circle' ? -1 : 1});
+      degree:player.lastNote ?? 2,power:.8,direction:shape==='circle' ? -1 : 1,
+      height:Number(ui.demoHeight.value??50)/100,extent:Number(ui.demoRange.value??62)/100,
+      speed:Number(ui.demoSpeed.value??50)/100});
   } catch (error) {
     if (revision===previewId) audioStatus(error.message,true);
   }
@@ -383,6 +424,7 @@ function trigger(player, part, power = .75, side = 0) {
 // The pose detector may also send a confirmed trajectory on the final
 // frame. Consume that frame once here, never replay the button preview.
 function playMotion(player,result) {
+  if (sound.protected(player)) return;
   const {id,kind}=player;
   const wave=result.waveMotion;
   if (wave && player.enabled.core && !player.muted) {
@@ -404,6 +446,7 @@ function playMotion(player,result) {
     }
     const front=wave.variant==='front';
     effect.phase=wave.phase;
+    if (wave.phase===3) effect.lockedUntil=sound.context.currentTime+tail;
     effect.label=front ? ['','前 Wave · 头起音','前 Wave · 胸推高','前 Wave · 胯回落'][wave.phase] :
       ['','侧 Wave · 侧倾','侧 Wave · 提肩',wave.direction>0 ? '侧 Wave →' : '← 侧 Wave'][wave.phase];
     effect.until=now+1000*(tail ?? .3);
@@ -429,9 +472,17 @@ function showWaveNotes() {
   const name=instruments[kind];
   const degrees=['1','','2','','3','4','','5','','6','','7'];
   const line=notes.map(n=>kind==='kit' ? '●' : degrees[n.pitch%12]).join(' ');
-  const label=line ? name+' · '+line : '点「前 Wave」试听'+name+'，头起音，胸推高，胯回落';
+  const label=line ? name+' · '+line+(sound.protected(player) ? '  · 完整演奏中' : '') :
+    '点「前 Wave」试听'+name+'，头起音，胸推高，胯回落';
   if (ui.waveReadout.textContent!==label) ui.waveReadout.textContent=label;
   ui.waveReadout.classList.toggle('playing',!!line);
+  ui.motionLevels.hidden=!wave?.controls;
+  if (wave?.controls) {
+    const c=wave.controls;
+    ui.heightMeter.value=c.height;
+    ui.extentMeter.value=c.extent;
+    ui.speedMeter.value=c.speed;
+  }
 }
 
 setInterval(() => {
@@ -443,7 +494,7 @@ setInterval(() => {
     button.classList.toggle('active', !!player);
     const effect=player?.effect;
     const phase=effect?.previewAt==null ? effect?.phase :
-      rollPreview.reduce((current,p)=>now-effect.previewAt>=p.at*1000 ? p.phase : current,1);
+      sound.waves.get(player.id)?.notes.filter(n=>n.at<=sound.context.currentTime).at(-1)?.phase;
     for (const step of button.querySelectorAll('[data-phase]')) {
       step.classList.toggle('sounding',Number(step.dataset.phase)===phase);
     }
@@ -475,6 +526,7 @@ setInterval(() => {
   }
   if (session?.bound && now-session.lastResult > 470) {
     for (const player of players) {
+      if (sound.protected(player)) continue;
       stopPlayer(player);
       player.state = '等待画面';
     }
@@ -563,7 +615,7 @@ window.addEventListener('keydown',async event => {
   if (event.repeat || event.metaKey || event.altKey || event.ctrlKey) return;
   if (event.code === 'Escape') {
     if (session) shutdown();
-    else { endManual(); players.forEach(stopPlayer); }
+    else { endManual(); players.forEach(stopPlayer); stopBed(); }
     return;
   }
   if (event.target.matches('select') || (event.code === 'Space' && event.target.matches('button'))) return;
@@ -596,6 +648,7 @@ function resetBinding() {
 ui.rebind.onclick = resetBinding;
 
 function shutdown(reason, error = false, keepStream = false) {
+  if (!keepStream) stopBed();
   const old = session;
   session = undefined;
   if (old) audioStatus('');
@@ -670,7 +723,7 @@ function updateLive(landmarks, time) {
     const player = band[id];
     if (index < 0) {
       // Bridge a blink in detection without replaying the same sustained note.
-      if (time-track.seen > 180 && !track.paused) {
+      if (time-track.seen > 250 && !track.paused && !sound.protected(player)) {
         stopPlayer(player);
         track.paused = true;
         player.state = '等待回到画面';
@@ -679,15 +732,34 @@ function updateLive(landmarks, time) {
     }
     const pose = poses[index];
     track.paused = false;
+    // Maintain identity while the confirmed figure finishes. Discard the
+    // intervening gesture history, so ignored motions cannot play later.
+    if (sound.protected(player)) {
+      trackPose(track,pose,time);
+      names[id]+=' · 完整演奏中';
+      track.resumeAfterWave=true;
+      continue;
+    }
+    if (track.resumeAfterWave) {
+      track.resumeAfterWave=false;
+      // Drop the gesture, not the dancer's neutral standing height.
+      track.body.resetWaves();
+      for (const path of track.body.paths) path.reset();
+      if (player.lastNote!=null) {
+        player.phrase.articulate({type:'wave',degree:player.lastNote},performance.now());
+      }
+    }
     trackPose(track,pose,time);
     const isDrummer = player.kind === 'kit';
     const result = track.body.update(pose,time,isDrummer,player.enabled);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
-    if (result.change && player === leader() && player.enabled.arm && !player.muted) changeMeasure(1);
+    if (result.change && player === leader() && player.enabled.arm && !player.muted &&
+        !band.some(p=>sound.protected(p))) changeMeasure(1);
     playMotion(player,result);
     for (const event of result.events) {
+      if (sound.protected(player) || result.waveMotion) continue;
       if (event.part==='arm' && player.effect?.hold>time) continue;
       trigger(player,event.part,event.power,event.side);
     }
@@ -853,6 +925,7 @@ async function openCamera(existingStream) {
     },12000);
     await video.play();
     if (session !== state) return;
+    if (autoBed) startBed();
     clearTimeout(state.hintTimer);
     ui.lineup.disabled = false;
     await startTracking(state);
@@ -873,9 +946,12 @@ ui.startup.hidden = true;
 window.addEventListener('pagehide',()=>shutdown());
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {
+    stopBed();
     endManual();
     for (const player of players) stopPlayer(player);
   } else if (sound.context && sound.context.state !== 'running') {
     audioStatus(interrupted,true);
+  } else if (session?.stream && autoBed) {
+    startBed();
   }
 });

@@ -95,6 +95,28 @@ kbd { font:500 13px/1 "Segoe UI",sans-serif; color:#e3e2ea; border:1px solid #ff
 .gestures { border-top:1px solid var(--line); padding:15px 21px 19px }
 .gestureTitle { display:flex; gap:10px; align-items:baseline; margin-bottom:11px }
 .gestureTitle h2 { font-size:15px; font-weight:600 }
+.flowControls,.flowControls>div,.flowControls label,.demoControls>div,.demoControls label {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px;
+}
+.flowControls { margin:0 22px; justify-content:space-between; padding:8px 0; border-top:1px solid var(--line) }
+.flowControls button { font-size:13px; padding:7px 10px; border:1px solid #ffffff15 }
+.flowControls button[aria-pressed=true] { color:#9ee7df; border-color:#80d9cd45; background:#1d3435 }
+.flowControls label,.demoControls { font-size:12px; color:var(--dim) }
+.flowControls input[type=range] { width:clamp(60px,11vw,126px) }
+.demoControls { margin-bottom:12px }
+#motionLevels { display:flex; gap:14px; margin:0 0 12px; font-size:12px; color:#c7c7d2 }
+#motionLevels label { display:flex; flex:1; min-width:0; align-items:center; gap:6px }
+#motionLevels progress { width:0; flex:1; height:6px; accent-color:#87dfd5 }
+.demoControls summary { cursor:pointer; color:#dddce6; padding:3px 0 }
+.demoControls summary span { margin-left:10px; color:var(--dim) }
+.demoControls>div { margin:10px 0 16px; gap:15px }
+.demoControls label { flex:1 1 100px; gap:7px }
+.demoControls input[type=range] { width:60px; flex:1 }
+@media(max-width:600px) {
+  .flowControls { margin:0 14px; gap:6px }
+  .flowControls button { padding:7px; font-size:12px }
+  .flowControls>div,.flowControls label { gap:5px }
+}
 .gestureTitle>span,#gestures small { font-size:12px; color:var(--dim); font-weight:400 }
 #waveReadout.playing { color:#a0e8df; font-variant-numeric:tabular-nums; word-spacing:2px }
 #gestures { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px }

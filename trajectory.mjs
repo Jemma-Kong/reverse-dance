@@ -61,12 +61,13 @@ function undulation(points) {
   const path = points.filter(p=>end.t-p.t<=1350);
   const start = path[0];
   if (path.length<6 || end.t-start.t<300) return;
-  let left=start.x, right=left, bottom=start.y, top=bottom, travel=0;
+  let left=start.x, right=left, bottom=start.y, top=bottom, travel=0, length=0;
   for (let i=1;i<path.length;i++) {
     const p=path[i];
     left=Math.min(left,p.x); right=Math.max(right,p.x);
     bottom=Math.min(bottom,p.y); top=Math.max(top,p.y);
     travel+=Math.abs(p.x-path[i-1].x);
+    length+=distance(p,path[i-1]);
   }
   const w=right-left, h=top-bottom;
   // A travelling vertical wave, or a repeated lateral wave at shoulder level.
@@ -84,6 +85,9 @@ function undulation(points) {
   }
   if (vertical || horizontal || ripple) return {
     type:'wave',direction:vertical || horizontal || 1,power:clamp(.35+.58*Math.max(w,h)),
+    height:clamp(((top+bottom)/2+.55)/1.45),
+    extent:clamp((Math.hypot(w,h)-.28)/1.1),
+    speed:clamp((length*1000/(end.t-start.t)-.45)/2.8),
     duration:end.t-start.t,
   };
 }

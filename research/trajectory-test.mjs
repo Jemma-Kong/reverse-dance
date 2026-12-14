@@ -43,6 +43,10 @@ for (const step of [33,50,80,100,125]) {
   for (const kind of ['still','lift','drift']) assert.deepEqual(stream(kind,950,step),[]);
 }
 assert.deepEqual(stream('ripple',640,40).map(e=>e.type),['wave']);
+const low=stream('wave',960,40,1,-.22)[0], high=stream('wave',960,40,1,.4)[0];
+assert(high.height-low.height>.35);
+assert(stream('wave',700,40)[0].speed>stream('wave',1250,40)[0].speed);
+assert(low.extent>0 && low.extent<=1);
 assert(stream('flick',160,40,1,.45)[0].degree>stream('flick',160,40,1,-.4)[0].degree);
 for(const lost of [true,false]){
   const hand=new HandPath();

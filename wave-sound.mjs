@@ -6,59 +6,75 @@ export const rollPreview = [
   {at:2.52, phase:3, power:.74},
 ];
 
-// Mozart, K.545 I, m.6 RH (Breitkopf & Härtel, 1878, p.174).
-// G4 to G5 and back. Move the scale by diatonic steps and repeat shorter
-// windows for the dancer's 12321232 and 4567654567 contours.
+// Adapt the ascending/descending RH scale in Mozart K.545 I, m.6
+// (Breitkopf & Härtel, 1878, p.174). Height shifts the starting degree.
+// The measured excursion selects the portion of the octave to traverse.
 const mozart = [67,69,71,72,74,76,77,79,77,76,74,72,71,69,67];
-function keyboard(tones,degree) {
-  const offset=degree-2 + (tones[1]===62 ? 1 : tones[0]===59 ? -1 : 0);
-  const key=i=>{
-    const n=i+offset+3; // C4 for the middle height in the first bar
-    return mozart[n%7]+12*(Math.floor(n/7)-1);
-  };
-  const window=(start,size,count)=>{
-    const up=Array.from({length:size},(_,i)=>key(start+i));
-    const loop=up.concat(up.slice(1,-1).reverse());
-    return Array.from({length:count},(_,i)=>loop[i%loop.length]);
-  };
-  const low=window(0,3,8), high=window(3,4,10);
-  const down=Array.from({length:8},(_,i)=>key(7-i));
-  return {
-    low,high,hand:window(0,6,10).concat(low.slice(0,5)),
-    fall(last) {
-      // Resolve from the key actually reached. A quick chest movement
-      // can turn around after only one or two keys in the upper window.
-      const start=down.indexOf(last);
-      const descent=down.slice(start<0 ? 1 : start+1);
-      const turn=descent.length>=5 ? low.slice(1,5) : low.slice(1).concat(low[0]);
-      return descent.concat(turn);
-    },
-  };
+const unit = x => Math.max(0,Math.min(1,x));
+const arch = notes => notes.concat(notes.slice(0,-1).reverse());
+function repeatRange(keys,n) {
+  const cycle=arch(keys).slice(0,-1);
+  return Array.from({length:n},(_,i)=>cycle[i%cycle.length]);
 }
 
-// Bach, BWV 846, Prelude mm.1–4 (Kroll, 1866, p.1). The first eight
-// attacks form two overlapping broken chords. Reduce to wider beats
-// for the bowed and bass registers. All pitches here precede octave shifts.
-export function waveFigure(kind,tones,degree) {
-  if (kind==='piano') return keyboard(tones,degree);
-  const [a,b,c,d,e]=tones;
-  const eight=[a,b,c,d,e,c,d,e];
-  const [x,y,z]=degree<=1 ? [b,c,d] : [c,d,e];
-  switch (kind) {
-    case 'harp':
-      return {low:eight,high:[x,y,z,x,y,z,x,y],hand:[a,b,x,y,z,x,y,z,y,x,b,a],
-        fall:()=>[z,y,x,b,c,d,c,b,a]};
-    case 'marimba':
-      return {low:[a,b,c,b],high:[x,y,z,y,x],hand:[a,b,x,y,z,y,x,b,a],
-        fall:()=>[y,x,b,c,b,a]};
-    case 'cello':
-      return {low:[a,b],high:[x,z,y],hand:[a,b,c,z,c,b,a],fall:()=>[c,b,a]};
-    case 'bass':
-      return {low:[a,b],high:[c,b,c],hand:[a,b,c,b,a],fall:()=>[b,a]};
-    case 'kit':
-      // Keep the original, unpitched shaker recording at its natural speed.
-      return {low:[2,2,2,2],high:[2,2,2,2,2],hand:Array(9).fill(2),fall:()=>[2,2,2,2]};
+export function waveFigure(kind,tones,{degree=2,height=degree/4,extent=.6,speed=.5}) {
+  const h=unit(height), a=unit(extent);
+  if (kind==='piano') {
+    const offset=Math.round(6*h)+(tones[1]===62 ? 1 : tones[0]===59 ? -1 : 0);
+    const key=i=>{
+      const n=i+offset;
+      return mozart[(n+7)%7]+12*(Math.floor(n/7)-1);
+    };
+    const steps=2+Math.round(5*a);
+    const range=Array.from({length:steps+1},(_,i)=>key(i));
+    const lower=range.slice(0,2+Math.round(2*a));
+    const upper=range.slice(Math.min(steps-1,Math.ceil(steps*.65)));
+    const turn=arch(lower);
+    return {
+      low:repeatRange(lower,5+Math.round(4*a)),
+      high:repeatRange(upper,6+Math.round(5*a)),
+      hand:arch(range).concat(turn.slice(1)),
+      fall(last) {
+        // Descend from the last *audible* note, then play a smaller
+        // portion of the same scale. Never jump to an unplayed summit.
+        const down=range.filter(p=>p<last).reverse();
+        const finish=down.length ? down : [range[0]];
+        let width=Math.min(range.length,2+Math.round(2*a+speed));
+        while (finish.length<Math.round(6+2*a+2*speed)) {
+          finish.push(...arch(range.slice(0,width)).slice(1));
+          width=Math.max(2,width-1);
+        }
+        return finish;
+      },
+    };
   }
+
+  // Bach BWV 846, mm.1–4, Kroll (1866), opening broken chords. Limit
+  // the excursion to each recorded instrument's useful register.
+  if (kind==='kit') {
+    const hits=n=>Array(n).fill(2);
+    return {low:hits(4),high:hits(4+Math.round(3*a)),hand:hits(7+Math.round(4*a)),fall:()=>hits(4)};
+  }
+  const bass=kind==='bass', bowed=kind==='cello';
+  const shift=h<.32 ? -1 : h>.67 ? 1 : 0;
+  const pitches=[tones[2]-12,...tones,tones[2]+12];
+  // The lower recorded bass strings cover only the first three degrees.
+  const start=1+(bass ? Math.min(0,shift) : shift);
+  const span=bass ? 1+Math.round(a) : 2+Math.round(2*a);
+  const range=pitches.slice(start,start+span+1);
+  const [first,second]=range, last=range.at(-1);
+  const low=range.slice(0,3), high=range.slice(-3);
+  if (bass || bowed) return {
+    low:[first,second],high:arch(high),hand:arch(range),
+    fall:()=>range.slice(0,-1).reverse().concat(bass && span===1 ? [second,first] : []),
+  };
+  if (kind==='harp') return {
+    low:range.concat(high),high:high.concat(high,high.slice(0,-1)),
+    hand:range.concat(high,range.slice(0,-1).reverse(),arch(low).slice(1)),
+    fall:()=>[last,...range.slice(0,-1).reverse(),...arch(low).slice(1)],
+  };
+  return {low:arch(low),high:arch(high),hand:arch(range).concat(arch(low).slice(1)),
+    fall:()=>range.slice(0,-1).reverse().concat(arch(low).slice(1))};
 }
 
 // A short overlap lets the piano ring between keystrokes. A bowed sample
@@ -74,7 +90,7 @@ const articulation={
 
 export function createWave(kind,tones,frame,now,preview,ensemble) {
   return {kind,variant:frame.variant,live:!!frame.variant && !preview,
-    figure:waveFigure(kind,tones,frame.degree),degree:frame.degree,ensemble,notes:[],
+    tones,degree:frame.degree,ensemble,notes:[],
     phase:0,first:now,next:now,stopAt:now};
 }
 
@@ -82,12 +98,18 @@ export function createWave(kind,tones,frame,now,preview,ensemble) {
 // Neither future motion nor a finish is inferred from an elapsed timer.
 // The camera supplies each transition. Only the button previews all three.
 export function advanceWave(run,frame,pan,now,play) {
-  const {phase=0,power,direction=1}=frame;
+  const {phase=0,power,direction=1,extent=.6,height=frame.degree/4,speed=.5}=frame;
   const spec=articulation[run.kind];
   const side=run.variant==='side';
   const live=run.live;
-  if (!run.keys || phase!==run.phase) {
-    const f=run.figure;
+  const transition=!run.keys || phase!==run.phase;
+  const motion=unit(speed);
+  const spacing=run.ensemble && run.kind!=='piano' ? 1.24 : 1;
+  // Re-evaluate the range before every scheduled attack. Previously the
+  // first wrist height froze the entire run, even on later camera frames.
+  const f=waveFigure(run.kind,run.tones,frame);
+  run.controls={height,extent,speed:motion};
+  if (transition) {
     run.phase=phase;
     run.index=0;
     run.keys=phase===1 ? f.low : phase===2 ? f.high :
@@ -101,10 +123,14 @@ export function advanceWave(run,frame,pan,now,play) {
     }
     if (!live) run.next=now;
     const span=phase===1 ? rollPreview[1].at : rollPreview[2].at-rollPreview[1].at;
-    const speed=live && phase>1 ? Math.max(.83,Math.min(1.18,(now-run.first)/((phase-1)*.43))) :
-      !phase && frame.duration ? Math.max(.84,Math.min(1.16,frame.duration/800)) : 1;
-    const spacing=run.ensemble && run.kind!=='piano' ? 1.24 : 1;
-    run.step=!live && (phase===1 || phase===2) ? span/run.keys.length : spec.step*speed*spacing;
+    run.step=(!live && (phase===1 || phase===2) ? span/run.keys.length : spec.step*spacing)*(frame.scale ?? 1);
+  } else if (phase===1 || phase===2) {
+    run.keys=phase===1 ? f.low.slice(0,Math.ceil(f.low.length/2)) : f.high;
+  }
+  if (live || !phase) {
+    const timing=live && phase>1 ? unit(1.22-(now-run.first)/((phase-1)*.62)) : motion;
+    const pace=live ? motion*.65+timing*.35 : motion;
+    run.step=spec.step*(1.32-.64*pace)*spacing;
   }
   run.next=Math.max(now,run.next);
   const horizon=live && phase<3 ? now+.105 : Infinity;
@@ -114,7 +140,7 @@ export function advanceWave(run,frame,pan,now,play) {
     const curve=phase===1 ? .68+.21*t : phase===2 ? .9+.1*Math.sin(Math.PI*t) :
       phase===3 ? .93-.4*t : .73+.25*Math.sin(Math.PI*t);
     const accent=run.kind==='kit' ? (i%2 ? .53 : 1) : (i%4===0 ? 1 : .9);
-    const volume=spec.level*(.71+.34*power)*curve*accent;
+    const volume=spec.level*(.57+.25*power+.34*extent)*curve*accent;
     const sweep=side ? direction*(phase===1 ? -.25 : phase===2 ? .49 : .49*(1-t)) : 0;
     const at=run.next, final=run.index===run.keys.length && (phase===3 || !phase);
     const hold=(run.kind==='cello' ? run.step*.94 : spec.hold)+(final ? spec.hold*1.4 : 0);
