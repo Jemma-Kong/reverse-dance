@@ -4,7 +4,7 @@
 
 ## 开始演奏
 
-**[打开在线演奏台](https://reverse-dance-live.aromaticthyme2.chatgpt.site/)**（[备用站](https://jemma-kong.github.io/reverse-dance/)）。iPhone 可以直接用 Safari 打开，先点顶部「试音」，再开摄像头。多人合奏时，请让所有舞者站在同一台摄像头前。不同设备各自独立运行。
+**[打开在线演奏台](https://jemma-kong.github.io/reverse-dance/)** · 分享给同学时使用这个链接。iPhone 可以直接用 Safari 打开，先点顶部「试音」，再开摄像头。多人合奏时，请让所有舞者站在同一台摄像头前。不同设备各自独立运行。
 
 本地演示时，在仓库根目录运行 `python serve.py`，打开 [本地演奏台](http://127.0.0.1:8766/)。这个地址只在运行服务的设备上有效。分享给同学时请使用上面的在线链接。
 
