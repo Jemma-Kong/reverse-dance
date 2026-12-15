@@ -177,7 +177,18 @@ export class Orchestra {
     return peak;
   }
 
-  load(kinds = Object.keys(roots)) {
+  async load(kinds = Object.keys(roots)) {
+    // start() resumes the context synchronously inside the user's click.
+    // Bound the wait for the rest of the HTML before trying the WAVs.
+    if (this.bankReady && !this.bank) {
+      let timer;
+      try {
+        await Promise.race([this.bankReady,new Promise(resolve=>{timer=setTimeout(resolve,3500);})]);
+      } finally {
+        clearTimeout(timer);
+        this.bankReady=null;
+      }
+    }
     return Promise.all([...new Set(kinds)].flatMap(kind =>
       roots[kind].map((_, i) => {
         const key = kind + i;

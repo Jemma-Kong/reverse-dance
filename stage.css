@@ -11,6 +11,7 @@ main { width:min(1460px,94vw); margin:auto }
 #startup { padding:12px 0; line-height:1.6; color:var(--gold) }
 .barActions { flex-wrap:wrap; justify-content:flex-end }
 button,select { touch-action:manipulation }
+button:active:not(:disabled),select:active { outline:2px solid var(--gold); outline-offset:2px }
 header,footer,.brand,.volume,.sectionTitle,.bar,.bar>div,.live,.stageTop,.stageBottom,.person,.part,.who,.primary,.listen {
   display:flex; align-items:center
 }

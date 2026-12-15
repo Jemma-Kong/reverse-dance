@@ -8,7 +8,29 @@ import { JointTracker } from './flow.mjs?v=3';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
 const stage = new Stage(ui);
-const sound = new Orchestra(ui.soundBank ? JSON.parse(ui.soundBank.textContent) : null);
+const sound = new Orchestra();
+// Only audio needs to wait for the embedded recordings. A truncated bank
+// still leaves the camera and ensemble controls usable with WAV loading.
+function installBank() {
+  const tag=document.getElementById('soundBank');
+  if (!tag) return;
+  try {
+    const bank=JSON.parse(tag.textContent);
+    if (bank.samples && bank.steps && bank.adjust) sound.bank=bank;
+  } catch {
+    console.warn('内置音色不完整，改用原始录音。');
+  } finally {
+    tag.remove();
+  }
+}
+if (document.readyState==='loading') {
+  sound.bankReady=new Promise(resolve=>{
+    document.addEventListener('DOMContentLoaded',()=>{
+      installBank();
+      resolve();
+    },{once:true});
+  });
+} else installBank();
 const bands = Array.from({length:6}, (_, i) => makeBand(i+1));
 let players = bands[0];
 const sizeButtons = ui.lineup.querySelectorAll('button');
@@ -484,12 +506,12 @@ function showWaveNotes() {
     '点「前 Wave」试听'+name+'，头起音，胸推高，胯回落';
   if (ui.waveReadout.textContent!==label) ui.waveReadout.textContent=label;
   ui.waveReadout.classList.toggle('playing',!!line);
-  ui.motionLevels.hidden=!wave?.controls;
+  if (ui.motionLevels.hidden!==!wave?.controls) ui.motionLevels.hidden=!wave?.controls;
   if (wave?.controls) {
     const c=wave.controls;
-    ui.heightMeter.value=c.height;
-    ui.extentMeter.value=c.extent;
-    ui.speedMeter.value=c.speed;
+    if (ui.heightMeter.value!==c.height) ui.heightMeter.value=c.height;
+    if (ui.extentMeter.value!==c.extent) ui.extentMeter.value=c.extent;
+    if (ui.speedMeter.value!==c.speed) ui.speedMeter.value=c.speed;
   }
 }
 

@@ -41,6 +41,8 @@ export class Stage {
   resize() {
     const rect = this.ui.surface.getBoundingClientRect();
     const scale = Math.min(devicePixelRatio, 1.5);
+    if (this.width===rect.width && this.height===rect.height && this.scale===scale) return;
+    this.scale = scale;
     this.width = rect.width;
     this.height = rect.height;
     this.ui.strings.width = Math.round(rect.width * scale);

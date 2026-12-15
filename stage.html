@@ -4,12 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>反向跳舞 · 实时身体乐队</title>
+  <script>
+    // Local ES module imports are blocked when the source page is opened
+    // from Explorer. Keep HTTP development and the bundled index separate.
+    if (location.protocol === 'file:' && /\/stage\.html$/i.test(location.pathname)) {
+      location.replace('https://jemma-kong.github.io/reverse-dance/');
+    }
+  </script>
   <link rel="stylesheet" href="./stage.css">
   <link rel="icon" href="data:,">
 </head>
 <body>
   <main>
-    <div id="startup" role="status">正在载入演奏台和乐器音色… 若长时间没有反应，请<a href="">重新加载</a>。</div>
+    <div id="startup" role="status">正在启动演奏台… 若长时间没有反应，请<a href="https://jemma-kong.github.io/reverse-dance/">打开在线版</a>或<a href="./index.html">重新加载演奏台</a>。</div>
     <header>
       <div class="brand">
         <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
