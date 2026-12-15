@@ -405,8 +405,8 @@ export class Orchestra {
     this.release(voice, .32, .78);
   }
 
-  // All notes belong to one cancellable gesture per dancer. The audio
-  // clock spaces attacks even when pose frame intervals are irregular.
+  // Only the preview schedules ahead. In live mode a new attack must
+  // correspond to movement already observed for this dancer.
   followRoll(id,kind,frame,pan=0,preview=false) {
     let run=this.waves.get(id);
     if (!frame) {
@@ -424,14 +424,6 @@ export class Orchestra {
       this.silence(id,true);
       run=createWave(kind,harmony[this.bar].tones,frame,now,preview,this.ensemble && !preview);
       this.waves.set(id,run);
-    } else if (frame.phase!==run.phase && run.lastVoice?.started>now+.008) {
-      // The camera arrived before the next attack. Replace that one key
-      // so a chest or hip cue need not wait for the previous pattern.
-      run.next=run.lastVoice.started;
-      run.lastVoice.source.stop(now);
-      run.lastVoice.stopAt=now;
-      run.notes.pop();
-      run.lastVoice=null;
     }
     const play=(tone,level,position,at,hold,tail)=>{
       const pitch=kind==='kit' ? tone : pitchFor(kind,tone);
@@ -449,6 +441,7 @@ export class Orchestra {
         advanceWave(run,{...frame,...point,scale},pan,at,play);
       }
     } else advanceWave(run,frame,pan,now,play);
+    if (run.phase===3 && !run.lastVoice) this.waves.delete(id);
     return Math.max(0,run.stopAt-now);
   }
 
@@ -466,7 +459,9 @@ export class Orchestra {
       if (voice) voice.effect = true;
       return voice;
     };
-    const voice = play(volume,type==='flick' ? direction*.26 : 0);
+    const depth=action.axis==='depth';
+    const offset=depth ? (action.side ? .16 : -.16) : direction*.26;
+    const voice = play(volume,type==='flick' ? offset : 0);
     if (!voice) return;
     if (type === 'circle') {
       this.release(voice,.72,.39);
@@ -475,8 +470,9 @@ export class Orchestra {
       if (first) this.release(first,.59,.28);
       if (second) this.release(second,.59,.28);
     } else {
-      voice.filter.frequency.value = 7200;
-      this.release(voice,.19,.09);
+      const back=depth && direction<0;
+      voice.filter.frequency.value = back ? 4200 : 7200;
+      this.release(voice,back ? .29 : .19,back ? .13 : .09);
     }
   }
 

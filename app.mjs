@@ -202,7 +202,7 @@ function describeBand() {
 function liveMessage() {
   const drums = drummer();
   message(drums ? '舞者 '+(drums.id+1)+' 负责鼓点，左右手从胸前抬到肩高各响一次，放下再抬。' :
-    '前 Wave 先探头起音，送胸时音符往高处走，胯跟上时逐音回落。侧 Wave 先侧倾，再回正头部、提肩。');
+    '前 Wave 按头、胸、胯带动音符，停住时保留余音。甩手时露出手指和手肘，手腕向前或向后快速一甩。');
 }
 
 function choose(id) {
@@ -236,7 +236,7 @@ function choose(id) {
       player.enabled[key] = !player.enabled[key];
       toggle.setAttribute('aria-checked', player.enabled[key]);
       if (key === 'arm') {
-        session?.tracks?.[id]?.body.paths.forEach(path=>path.reset());
+        session?.tracks?.[id]?.body.resetHands();
         if (!player.enabled.arm) endArm(player);
       }
       if (key === 'core') session?.tracks?.[id]?.body.resetWaves();
@@ -354,7 +354,8 @@ function playTrajectory(player,action) {
   if (!player.enabled[part]) return;
   const label = variant==='front' ? '前 Wave' : variant==='side' ? (direction>0 ? '侧 Wave →' : '← 侧 Wave') :
     type==='wave' ? '手臂 Wave' : type==='circle' ?
-    (direction<0 ? '↻ 画圈' : '↺ 画圈') : (direction>0 ? '甩手 →' : '← 甩手');
+    (direction<0 ? '↻ 画圈' : '↺ 画圈') : action.axis==='depth' ?
+    (action.side ? '右手' : '左手')+(direction>0 ? '前甩' : '后甩') : (direction>0 ? '甩手 →' : '← 甩手');
   const now = performance.now();
   player.effect = {shape:variant || type,part,label,until:now+850,hold:now+({wave:310,circle:245,flick:125})[type]};
   if (variant) player.effect.previewAt = now;
@@ -366,8 +367,12 @@ function playTrajectory(player,action) {
   sound.arm(player.id,player.kind,null);
   const tail = sound.trajectory(player.id,player.kind,action,pan(player.id));
   if (tail) player.effect.until = now+tail*1000;
-  if (type==='wave' || type==='circle')
-    player.effect.lockedUntil=sound.context.currentTime+(tail ?? 1.19);
+  if (type==='wave' || type==='circle') {
+    // A live circle's final echo attacks at 310 ms. Let it ring naturally
+    // without suppressing the next intentional wrist stroke for a full second.
+    const lock=type==='circle' && session ? .42 : tail ?? 1.19;
+    player.effect.lockedUntil=sound.context.currentTime+lock;
+  }
   flash(player,part,label);
 }
 
@@ -427,12 +432,14 @@ function playMotion(player,result) {
   if (sound.protected(player)) return;
   const {id,kind}=player;
   const wave=result.waveMotion;
-  if (wave && player.enabled.core && !player.muted) {
+  const part=wave?.part ?? 'core';
+  if (wave && player.enabled[part] && !player.muted) {
     const now=performance.now();
-    const first=player.effect?.start!==wave.started || player.effect?.shape!==wave.variant;
+    const shape=wave.variant==='arm' ? 'wave' : wave.variant;
+    const first=player.effect?.start!==wave.started || player.effect?.shape!==shape;
     if (first) {
       const degree=player.lastNote ?? wave.degree;
-      player.effect={shape:wave.variant,part:'core',start:wave.started,degree};
+      player.effect={shape,part,start:wave.started,degree};
     }
     const effect=player.effect;
     const action={...wave,degree:effect.degree};
@@ -446,17 +453,18 @@ function playMotion(player,result) {
     }
     const front=wave.variant==='front';
     effect.phase=wave.phase;
-    if (wave.phase===3) effect.lockedUntil=sound.context.currentTime+tail;
-    effect.label=front ? ['','前 Wave · 头起音','前 Wave · 胸推高','前 Wave · 胯回落'][wave.phase] :
+    if (wave.phase===3) effect.lockedUntil=sound.context.currentTime+Math.min(.17,tail);
+    effect.label=shape==='wave' ? '手臂 Wave' :
+      front ? ['','前 Wave · 头起音','前 Wave · 胸推高','前 Wave · 胯回落'][wave.phase] :
       ['','侧 Wave · 侧倾','侧 Wave · 提肩',wave.direction>0 ? '侧 Wave →' : '← 侧 Wave'][wave.phase];
-    effect.until=now+1000*(tail ?? .3);
+    effect.until=now+1000*Math.max(.23,tail ?? 0);
     effect.hold=now+230;
-    flash(player,'core',effect.label);
+    flash(player,part,effect.label);
     return;
   }
   if (player.effect?.phase<3) {
     sound.followRoll(id,kind,null);
-    delete player.activity.core;
+    delete player.activity[player.effect.part];
     player.effect=null;
   }
   if (result.trajectory) playTrajectory(player,result.trajectory);
@@ -542,6 +550,8 @@ function endManual(released = false) {
   }
   if (manual) {
     cancelAnimationFrame(manual.frame);
+    if (manual.path?.waveFrame && manual.player.effect?.phase===2)
+      playMotion(manual.player,{waveMotion:{...manual.path.waveFrame,phase:3}});
     endArm(manual.player);
   }
   manual = undefined;
@@ -585,14 +595,19 @@ ui.strings.onpointermove = event => {
   const action = manual.path?.update(point,event.timeStamp);
   if (manual.ready) {
     cancelAnimationFrame(manual.frame);
-    if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
+    if (manual.path?.waveFrame) playMotion(manual.player,{waveMotion:manual.path.waveFrame});
+    else if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
     else manual.play();
   }
 };
 ui.strings.onpointerup = event => {
   if (manual?.key !== event.pointerId || !manual.ready) return;
   const action = manual.path?.update(stage.pointer(event),event.timeStamp+85);
-  if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
+  if (manual.path?.waveFrame) {
+    if (action?.type==='wave') playMotion(manual.player,{waveMotion:manual.path.waveFrame});
+    if (manual.player.effect?.phase===2)
+      playMotion(manual.player,{waveMotion:{...manual.path.waveFrame,phase:3}});
+  } else if (action) playTrajectory(manual.player,{...action,degree:manual.gesture.degree});
 };
 ui.strings.onlostpointercapture = event => {
   if (manual?.key === event.pointerId) endManual(true);
@@ -681,7 +696,11 @@ function shutdown(reason, error = false, keepStream = false) {
 
 function updateLive(landmarks, time) {
   const video = ui.cameraFeed;
-  const poses = landmarks.map(p => describe(p,video.videoWidth/video.videoHeight)).filter(Boolean);
+  const poses = landmarks.map((p,i) => {
+    const pose=describe(p,video.videoWidth/video.videoHeight);
+    if (pose) pose.depthPose=session.depthPoses?.[i];
+    return pose;
+  }).filter(Boolean);
   const band = players;
   const names = band.map(p=>instruments[p.kind]);
   const sorted = [...poses].sort((a,b) => b.center.x - a.center.x);
@@ -743,15 +762,14 @@ function updateLive(landmarks, time) {
     if (track.resumeAfterWave) {
       track.resumeAfterWave=false;
       // Drop the gesture, not the dancer's neutral standing height.
-      track.body.resetWaves();
-      for (const path of track.body.paths) path.reset();
+      track.body.resetHands();
       if (player.lastNote!=null) {
         player.phrase.articulate({type:'wave',degree:player.lastNote},performance.now());
       }
     }
     trackPose(track,pose,time);
     const isDrummer = player.kind === 'kit';
-    const result = track.body.update(pose,time,isDrummer,player.enabled);
+    const result = track.body.update(pose,time,isDrummer,player.enabled,state.depthTime);
     if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
@@ -802,6 +820,8 @@ function capture(state) {
       const duration = performance.now()-time;
       state.cost = state.cost ? .8*state.cost + .2*duration : duration;
       tracker.detect(poses,snapshot,performance.now());
+      state.depthTime=time;
+      state.depthPoses=poses.map(p=>describe(p,video.videoWidth/video.videoHeight));
     } catch (error) {
       if (session === state && state.vision === vision) previewOnly(state, error);
     } finally {

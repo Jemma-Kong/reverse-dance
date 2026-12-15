@@ -58,7 +58,7 @@ function oscillation(points,axis,threshold) {
 
 function undulation(points) {
   const end = points.at(-1);
-  const path = points.filter(p=>end.t-p.t<=1350);
+  const path = points.filter(p=>end.t-p.t<=2400);
   const start = path[0];
   if (path.length<6 || end.t-start.t<300) return;
   let left=start.x, right=left, bottom=start.y, top=bottom, travel=0, length=0;
@@ -77,10 +77,10 @@ function undulation(points) {
   // Also accept an arm ripple where the elbow crests before the wrist.
   let ripple = false;
   if (w<.35 && end.elbow != null && end.y>-.24) {
-    const recent=path.filter(p=>end.t-p.t<=640 && p.elbow!=null);
+    const recent=path.filter(p=>end.t-p.t<=1250 && p.elbow!=null);
     const peak=recent.reduce((a,b)=>a.elbow>b.elbow?a:b);
     const delay=end.t-peak.t;
-    ripple=delay>=75 && delay<430 && peak.elbow-end.elbow>.13 && end.y-peak.y>.23 &&
+    ripple=delay>=75 && delay<760 && peak.elbow-end.elbow>.13 && end.y-peak.y>.23 &&
       recent.some(p=>p.t<peak.t && peak.elbow-p.elbow>.17);
   }
   if (vertical || horizontal || ripple) return {
@@ -88,15 +88,16 @@ function undulation(points) {
     height:clamp(((top+bottom)/2+.55)/1.45),
     extent:clamp((Math.hypot(w,h)-.28)/1.1),
     speed:clamp((length*1000/(end.t-start.t)-.45)/2.8),
-    duration:end.t-start.t,
+    duration:end.t-start.t, axis:horizontal?'x':'y',
+    low:horizontal?left:bottom, high:horizontal?right:top,
   };
 }
 
-function flick(points,stop) {
+function flick(points,stop,reversed=false) {
   // Require both a fast, nearly straight stroke and a visible brake. A lift
   // alone selects pitch, a solitary jump in the landmarks is not a stroke.
   const end=points.at(-1);
-  if (stop-end.t<74 || stop-end.t>245) return;
+  if ((!reversed && stop-end.t<74) || stop-end.t>245) return;
   let length=0;
   for (let i=points.length-2; i>=0; i--) {
     const start=points[i], dt=end.t-(start.held ?? start.t);
@@ -107,7 +108,7 @@ function flick(points,stop) {
     const speed=d*1000/dt;
     // At low rates the entire stroke may fit between two observations. In
     // that case insist on a longer stroke, a stable start and a held finish.
-    if (points.length-i===2 && !(dt>=100 && start.held && d>.6 && stop-end.t>=95)) continue;
+    if (points.length-i===2 && (reversed || !(dt>=100 && start.held && d>.6 && stop-end.t>=95))) continue;
     const sparse = points.length-i===3 && dt>205 && d>.7 && stop-end.t>=95;
     if (Math.abs(dx)<.35 || Math.abs(dx)<.62*d || d<.46 || d<length*.95 || speed<(sparse ? 2.8 : 3.23)) continue;
     // Do not accent a fast return along the path we just traversed.
@@ -118,13 +119,47 @@ function flick(points,stop) {
   }
 }
 
+function rebound(path) {
+  if (path.length<4) return;
+  const [a,b,c]=path.slice(-3);
+  if ((b.x-a.x)*(c.x-b.x)>=0 || Math.abs(c.x-b.x)<.05 || c.t-b.t>165) return;
+  return flick(path.slice(0,-1),c.t,true);
+}
+
 export class HandPath {
   constructor() { this.reset(); }
 
   reset() {
     this.path=[];
+    this.waveFrame=null;
     this.last=-Infinity;
     this.until=-Infinity;
+  }
+
+  follow(point,t,result) {
+    const prev=this.waveFrame;
+    if (!result && !prev) return;
+    if (!result && prev.phase===3) {
+      this.waveFrame=null;
+      return;
+    }
+    const frame=result ? {...result,variant:'arm',part:'arm',phase:2,started:t,
+      travel:0,moved:t,anchor:point} : {...prev};
+    const d=distance(frame.anchor,point);
+    if (d>.034) {
+      const speed=clamp((d*1000/Math.max(16,t-frame.moved)-.35)/2.8);
+      frame.speed+=.45*(speed-frame.speed);
+      frame.travel+=Math.min(.42,d);
+      frame.anchor=point;
+      frame.moved=t;
+    }
+    if (t-frame.moved>180) frame.phase=3;
+    const v=point[frame.axis];
+    frame.low=Math.min(v,frame.low);
+    frame.high=Math.max(v,frame.high);
+    frame.position=clamp((v-frame.low)/Math.max(.17,frame.high-frame.low));
+    frame.extent=Math.max(frame.extent,clamp((frame.high-frame.low-.18)/.86));
+    this.waveFrame=frame;
   }
 
   update(point,t) {
@@ -139,20 +174,28 @@ export class HandPath {
     const path=this.path;
     const previous=path.at(-1);
     // Abrupt corrections after a missed pose must not sound like a fling.
-    if (previous && distance(previous,point)>Math.min(1.15,.28+.006*frameGap)) path.length=0;
-    while (path.length && t-path[0].t>1800) path.shift();
+    if (previous && distance(previous,point)>Math.min(1.15,.28+.006*frameGap)) {
+      path.length=0;
+      this.waveFrame=null;
+    }
+    while (path.length && t-path[0].t>2550) path.shift();
     const moving=!path.length || distance(path.at(-1),point)>.053;
     if (moving) {
       // Retain a stationary starting point at the time motion actually began.
-      if (path.length && t-previous.t>275) path.splice(0,path.length,{...previous,t:previous.held ?? previous.t});
+      if (path.length && t-previous.t>275 && (path.length<3 || t-previous.t>900))
+        path.splice(0,path.length,{...previous,t:previous.held ?? previous.t});
       path.push({...point,t});
     } else if (t-previous.t>=65) previous.held=t;
+    this.follow(point,t);
     if (path.length<2 || t<this.until || point.y<-.53) return null;
-    const result=moving ? loop(path) || undulation(path) : flick(path,t);
+    const result=moving ? loop(path) || undulation(path) || rebound(path) : flick(path,t);
     if (!result) return null;
     this.until=t+({circle:330,wave:410,flick:550})[result.type];
     path.splice(0,path.length,path.at(-1));
     const degree=Math.min(4,Math.max(0,Math.floor((point.y+.48)/.32)));
-    return {...result,degree};
+    const action={...result,degree};
+    if (result.type==='wave') this.follow(point,t,action);
+    else this.waveFrame=null;
+    return action;
   }
 }

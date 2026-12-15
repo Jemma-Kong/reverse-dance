@@ -1,5 +1,6 @@
 import { createLandingDetector } from './landing.mjs';
 import { HandPath } from './trajectory.mjs';
+import { WristFlick, wristSample } from './wrist-flick.mjs';
 import { FrontWave, SideWave, frontPose, sidePose } from './body-wave.mjs';
 
 export const edges = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],
@@ -132,6 +133,7 @@ export class BodyController {
     this.hipRest = pose.hips.y;
     this.handFilter = new OneEuro();
     this.paths = [new HandPath(),new HandPath()];
+    this.flicks = [new WristFlick(),new WristFlick()];
     this.front = new FrontWave();
     this.sideWave = new SideWave();
     this.nextEffect = -Infinity;
@@ -144,7 +146,7 @@ export class BodyController {
     this.degree = null;
   }
 
-  update(pose, time, drummer = false, enabled = {}) {
+  update(pose, time, drummer = false, enabled = {}, depthTime = time) {
     const {points, shoulders, hips, aspect, scale} = pose;
     const dt = time - this.lastFrame;
     const events = [];
@@ -167,7 +169,7 @@ export class BodyController {
     const bodyOn = enabled.core !== false;
     const forward=bodyOn ? frontPose(pose,visible) : null;
     const lateral=bodyOn ? sidePose(pose,visible) : null;
-    const front = this.front.update(forward,time);
+    const front = this.front.update(forward,time,depthTime);
     const sideWave = this.sideWave.update(lateral,time);
     // A single roll can move on both axes. Keep its original direction
     // from the first attack instead of restarting when the estimates cross.
@@ -177,7 +179,7 @@ export class BodyController {
     }
     const bodyWave = sideWave || front;
     const leading = this.sideWave.stage > this.front.stage ? this.sideWave : this.front;
-    const waveMotion = bodyWave ? {...bodyWave,phase:3,follow:1,started:time-bodyWave.duration} :
+    let waveMotion = bodyWave ? {...bodyWave,phase:3,follow:1,started:time-bodyWave.duration} :
       leading.motion();
     if (waveMotion) {
       waveMotion.degree = enabled.arm === false ? 2 : this.degree ?? 2;
@@ -197,7 +199,17 @@ export class BodyController {
       const displacement=Math.max(...offsets.map(Math.abs));
       waveMotion.extent=Math.max(same ? old.extent : 0,clip((displacement-.065)/.235));
       waveMotion.speed=same ? old.speed+(velocity-old.speed)*smoothing : .48;
-      this.roll={variant:waveMotion.variant,start:waveMotion.started,offsets,
+      // Absolute distance on the measured joint path drives the score.
+      // Small changes accumulate against an anchor, not frame by frame.
+      const step=same ? Math.hypot(...offsets.map((x,i)=>x-old.anchor[i])) : 0;
+      // A smoothing filter can still be catching up to a held pose.
+      // Require a change in the observation as well as in the filter.
+      const raw=detector===this.front ? forward : lateral;
+      const moving=raw && old?.raw && coords.some(k=>Math.abs(raw[k]-old.raw[k])>.002);
+      const advanced=step>.017 && moving && !detector.missing;
+      waveMotion.travel=(same ? old.travel : 0)+(advanced ? Math.min(step,.32) : 0);
+      this.roll={variant:waveMotion.variant,start:waveMotion.started,offsets,raw,
+        anchor:same && !advanced ? old.anchor : offsets, travel:waveMotion.travel,
         height:waveMotion.height,extent:waveMotion.extent,speed:waveMotion.speed};
     } else {
       this.roll=null;
@@ -211,9 +223,9 @@ export class BodyController {
       // hips can still be at their furthest point from neutral.
       for (const wave of [this.front,this.sideWave]) {
         wave.stage = 0;
-        wave.until = time+480;
+        wave.until = time+300;
       }
-      for (const path of this.paths) path.reset();
+      this.resetHands();
     }
     const rolling = !!(bodyWave || this.front.stage || this.sideWave.stage || time<this.front.until);
     let trajectory = null;
@@ -224,14 +236,36 @@ export class BodyController {
         y:(shoulders.y-wrist.y)/scale,
         elbow:visible(elbow) ? (shoulders.y-elbow.y)/scale : null,
       } : null;
-      const action = this.paths[side].update(point,time);
+      // Fingers are not optical-flow joints. Compare all three depths
+      // from the same original capture, even if the wrist has since moved.
+      const depthPose=pose.depthPose===undefined ? pose : pose.depthPose;
+      const sample=point && !(waveMotion?.phase>=2) && depthPose && depthTime>this.flicks[side].last ?
+        wristSample(depthPose,side,visible) : null;
+      const snap=this.flicks[side].update(sample,depthTime);
+      if (snap) this.paths[side].reset();
+      const action=snap ?? this.paths[side].update(waveMotion ? null : point,time);
       if (action && time>=this.nextEffect && (!trajectory || action.power>trajectory.power))
         trajectory = {...action,side};
     }
+    // Merely looking forward is a tentative start. A verified wrist snap
+    // can supersede it, but never interrupt a confirmed chest or shoulder.
+    if (waveMotion?.phase===1 && trajectory?.axis==='depth') {
+      leading.stage=0;
+      leading.armed=false;
+      leading.ready=time+180;
+      this.roll=waveMotion=null;
+    }
     if (bodyWave) {
       trajectory = {...waveMotion};
-      this.nextEffect = time+440;
+      this.nextEffect = time+150;
     } else if (trajectory) this.nextEffect = time+220;
+    // Only the hand that started the wave may continue it. A new
+    // recognized gesture or a body wave takes over without a queued tail.
+    if (waveMotion || trajectory) this.waveHand=trajectory?.type==='wave' ? trajectory.side : null;
+    if (!waveMotion && this.waveHand!=null) {
+      waveMotion=this.paths[this.waveHand].waveFrame;
+      if (!waveMotion || waveMotion.phase===3) this.waveHand=null;
+    }
     const raised = wrists.filter(visible).sort((a,b) => a.y-b.y);
     let arm = null;
     if (drummer) {
@@ -322,7 +356,7 @@ export class BodyController {
     const bothUp = !drummer && raised.length === 2 && raised.every(w => (shoulders.y-w.y)/scale > .69);
     if (!bothUp || dt > 340) this.bothSince = undefined;
     if (bothUp) this.bothSince ??= time;
-    const change = !rolling && bothUp && time-this.bothSince > 730 && !this.didChange;
+    const change = !rolling && !waveMotion && bothUp && time-this.bothSince > 730 && !this.didChange;
     if (change) this.didChange = true;
     if (!bothUp) this.didChange = false;
     this.lastFrame = time;
@@ -335,5 +369,11 @@ export class BodyController {
   resetWaves() {
     this.front.reset();
     this.sideWave.reset();
+  }
+
+  resetHands() {
+    this.waveHand=null;
+    this.paths.forEach(p=>p.reset());
+    this.flicks.forEach(p=>p.reset());
   }
 }

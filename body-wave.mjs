@@ -11,6 +11,21 @@ function gap(detector,time) {
   return null;
 }
 
+// A slow transfer can take several seconds. Keep a candidate while its
+// joints make progress, but never extend it with sub-threshold tremor.
+function stalled(detector,time,position) {
+  if (!detector.stage) {
+    detector.anchor=position;
+    detector.moved=time;
+    return false;
+  }
+  if (Math.hypot(...position.map((x,i)=>x-detector.anchor[i]))>.032) {
+    detector.moved=time;
+    detector.anchor=position;
+  }
+  return time-detector.moved>1650 || time-detector.start>5800;
+}
+
 export function frontPose({points:p,aspect,scale,hipsVisible}, visible) {
   if (!hipsVisible || !visible(p[0])) return null;
   const nose = p[0], chest = mid(p[11],p[12]), hips = mid(p[23],p[24]);
@@ -43,11 +58,10 @@ export class FrontWave {
     const f=this.filtered, b=this.rest;
     const head=f.head-b.head, chest=f.chest-b.chest;
     const hip=f.hip===null ? -chest : f.hip-b.hip-this.hipStart;
-    // The chest starts retreating before the hips arrive. Keep its high
-    // point so that a pause does not drag the pitch back down by itself.
+    const retreat=this.stage===2 ? (this.chestPeak-chest)/Math.max(.12,this.chestPeak) : 0;
     const amount=this.stage===1 ? head : this.chestPeak;
     return {type:'wave',variant:'front',part:'core',direction:1,phase:this.stage,
-      power:clamp(amount/.24), follow:this.stage===1 ? 0 : clamp(hip/.14), started:this.start};
+      power:clamp(amount/.24), follow:this.stage===1 ? 0 : clamp(Math.max(hip/.19,retreat*.52)), started:this.start};
   }
 
   reset() {
@@ -57,7 +71,7 @@ export class FrontWave {
     this.rest = this.filtered = null;
   }
 
-  update(sample, time) {
+  update(sample, time, observedAt=time) {
     if (!sample) return gap(this,time);
     if (time <= this.last) return null;
     const dt = time-this.last;
@@ -84,7 +98,7 @@ export class FrontWave {
     const head = f.head-base.head, chest = f.chest-base.chest;
     const hip = f.hip === null ? null : f.hip-base.hip;
     if (time<this.until) return null;
-    if (this.stage && (time-this.start>1700 || time-this.changed>940)) {
+    if (stalled(this,time,[head,chest,hip??0])) {
       this.stage = 0;
       this.ready = time+160;
     }
@@ -118,15 +132,26 @@ export class FrontWave {
         this.changed = time;
         this.chestPeak = chest;
         this.hipStart = hip;
+        this.finish=null;
       }
       return null;
     }
     this.chestPeak = Math.max(this.chestPeak,chest);
     // With knees out of view, require the hips to pass the neutral torso
     // line. Merely undoing a forward lean is not enough.
-    const caughtUp = hip===null ? chest<-.075 : hip>.085 && hip-this.hipStart>.075;
-    if (time-this.changed<70 || time-this.start<205 || !caughtUp ||
-        this.chestPeak-chest<.085 || head>this.headPeak-.035) return null;
+    // Crossing the hip threshold begins the last push. Wait for the crest
+    // or a clear brake, rather than finishing while the hips accelerate.
+    // Optical flow can repeat a previous z value between detections.
+    const prev=this.finish;
+    if (prev && observedAt<=prev.t) return null;
+    const reach=hip===null ? base.chest-sample.chest : sample.hip-base.hip;
+    const speed=prev ? (reach-prev.reach)*1000/(observedAt-prev.t) : 0;
+    const peak=Math.max(prev?.peak ?? 0,speed);
+    const caughtUp=hip===null ? chest<-.075 : hip>.085 && hip-this.hipStart>.075;
+    const ready=prev?.ready || (caughtUp && this.chestPeak-chest>=.085 && head<=this.headPeak-.035);
+    this.finish={t:observedAt,reach,peak,ready};
+    if (!ready || !prev || time-this.changed<70 || time-this.start<205 ||
+        speed>Math.max(.085,peak*.46)) return null;
     this.stage = 0;
     this.armed = true;
     const power = clamp(.22+1.25*(this.headPeak+this.chestPeak+Math.max(0,hip ?? -chest)));
@@ -155,7 +180,7 @@ export class SideWave {
     const amount=this.stage===1 ? f.head-b.head : f.shoulder-b.shoulder;
     const returned=this.leanPeak-d*(f.lean-b.lean);
     return {type:'wave',variant:'side',part:'core',direction:d,phase:this.stage,
-      power:clamp(d*amount/.2),follow:clamp(Math.max(returned,d*(f.hip-b.hip))/.19),
+      power:clamp(d*amount/.2),follow:clamp(Math.max(returned/Math.max(.1,this.leanPeak*.8),d*(f.hip-b.hip)/.12)),
       started:this.start};
   }
 
@@ -184,7 +209,7 @@ export class SideWave {
     const alpha = 1-Math.exp(-dt/55);
     for (const key of Object.keys(sample)) f[key] += alpha*(sample[key]-f[key]);
     if (time<this.until) return null;
-    if (this.stage && (time-this.start>1760 || time-this.changed>1000)) {
+    if (stalled(this,time,[f.head-base.head,f.lean-base.lean,f.shoulder-base.shoulder])) {
       this.stage = 0;
       this.ready = time+160;
     }
@@ -220,7 +245,7 @@ export class SideWave {
     }
     // Two common finishes: the raised shoulder leads the torso upright,
     // or the hip on the same side lifts after the shoulder.
-    const returnToCenter = this.leanPeak>.085 && this.leanPeak-lean>.065 && lean<this.leanPeak*.62;
+    const returnToCenter = this.leanPeak>.085 && this.leanPeak-lean>.065 && lean<this.leanPeak*.32;
     const hipLift = hip>.055 && hip-this.hipStart>.04;
     if (time-this.changed<60 || time-this.start<205 || head>.095 || !(returnToCenter || hipLift)) return null;
     this.stage = 0;

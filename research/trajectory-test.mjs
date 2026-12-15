@@ -80,6 +80,44 @@ for(let t=0;t<1500;t+=40) {
 }
 assert.deepEqual(hits,[[['circle',0]],[['wave',1]]]);
 
+// A hand wave should stop at the hand, even with the torso part off.
+// Each live key must be played at the current observation, never in advance.
+function armWave(duration) {
+  const input=t=>skeleton(shape('wave',(t-250)/duration),0,.24,1,t);
+  const controller=new BodyController(input(0)), audio=new Orchestra(), notes=[];
+  audio.context={currentTime:0};
+  audio.note=(id,kind,pitch,gain,pan,sustain,delay)=>{
+    assert.equal(delay,0);
+    notes.push({time:audio.context.currentTime*1000,pitch});
+    return {id,pitch};
+  };
+  audio.release=()=>{};
+  const phases=[];
+  for (let t=0;t<=duration+900;t+=40) {
+    audio.context.currentTime=t/1000;
+    const {waveMotion:frame}=controller.update(input(t),t,false,{core:false});
+    if (!frame) continue;
+    assert.equal(frame.variant,'arm');
+    if (frame.phase!==phases.at(-1)) phases.push(frame.phase);
+    audio.followRoll(0,'piano',frame);
+  }
+  assert.deepEqual(phases,[2,3]);
+  assert(notes.length>=4);
+  assert(notes.at(-1).time<=duration+290);
+  assert(new Set(notes.map(n=>n.pitch)).size>=3);
+  return notes.at(-1).time-notes[0].time;
+}
+assert(armWave(2200)>2*armWave(650));
+for (const step of [33,40,50,80,100]) {
+  const path=new HandPath(), events=[];
+  for(let t=0;t<1500;t+=step) {
+    const u=clamp(Math.min((t-250)/160,1-(t-410)/205));
+    const e=path.update({x:.12+.74*u,y:.25},t);
+    if(e) events.push([e.type,e.direction]);
+  }
+  assert.deepEqual(events,[['flick',1]]);
+}
+
 // Gesture recognition stays live while intermediate height bands are skipped.
 // The same wrist trace is used for the offline Web Audio listening comparison.
 function dance(t) {
@@ -183,5 +221,16 @@ for(const kind of Object.keys(instruments)){
   assert.equal(calls.length,1);
   assert(calls[0].hold<.1 && calls[0].pan>0);
   if (kind==='harp') assert.equal(calls[0].pitch,harmony[0].tones[2]);
+  for (const side of [0,1]) {
+    const [front,back]=[1,-1].map(direction=>{
+      calls.length=0;
+      audio.trajectory(4,kind,{type:'flick',axis:'depth',side,direction,power:.7,degree:2});
+      assert.equal(calls.length,1);
+      return calls[0];
+    });
+    assert.equal(front.pitch,back.pitch);
+    assert.equal(front.pan,back.pan);
+    assert(front.hold<back.hold);
+  }
 }
 console.log('Gesture and audio tests passed across 8–30 fps, both directions, 2 dancers and 6 instruments.');

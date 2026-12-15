@@ -121,7 +121,7 @@ for (let t=0;t<2000;t+=40) {
 }
 assert.deepEqual(dancers.map(d=>d.hits),[[['front',1]],[['side',1]],[['side',-1]]]);
 
-// Exercise the camera path, including phase changes between scheduled attacks.
+// Exercise the real-time camera path. No note may precede the motion driving it.
 function perform(kind,variant,options={}) {
   const sound=new Orchestra(), notes=[], phases=[], times=[], runs=new Set();
   sound.context={currentTime:0,state:'running'};
@@ -138,7 +138,9 @@ function perform(kind,variant,options={}) {
   const body=new BodyController(pose(variant,0,options));
   for (let t=0;t<6000;t+=options.step??40) {
     const now=sound.context.currentTime=t/1000;
-    let input=pose(variant,Math.min(t,options.freezeAt ?? Infinity),options);
+    const {pauseAt=Infinity,pause=0,freezeAt=Infinity}=options;
+    const position=t<=pauseAt ? t : Math.max(pauseAt,t-pause);
+    let input=pose(variant,Math.min(position,freezeAt),options);
     if (options.dropout && t===800) {
       input.points[options.dropout].visibility=0;
       input=describe(input.points,input.aspect);
@@ -163,15 +165,14 @@ function perform(kind,variant,options={}) {
     assert.equal(!!trajectory,frame.phase===3);
     assert.equal(run.phase,frame.phase);
     assert.equal(run.live,true);
-    if (frame.phase<3) {
-      assert(run.notes.every(n=>n.at<=now+.106 && n.phase<=frame.phase));
-    }
+    assert(run.notes.every(n=>n.at<=now && n.phase<=frame.phase));
+    if (frame.phase===3) assert.equal(run.notes.at(-1).at,now);
     if (frame.phase===1) assert.equal(run.notes[0].at,times[0]/1000);
   }
   if (phases.at(-1)!==3) assert.equal(sound.waves.size,0);
   for (const v of notes) assert(v.source.end<6);
   const heard=notes.filter(v=>v.source.end>v.started);
-  assert(heard.every((v,i)=>!i || v.started-heard[i-1].started>.075));
+  assert(heard.every((v,i)=>!i || v.started-heard[i-1].started>.072));
   return {phases,times,runs:runs.size,heard};
 }
 for (const kind of Object.keys(instruments)) {
@@ -184,7 +185,7 @@ for (const kind of Object.keys(instruments)) {
       assert.equal(heard.at(-1).pan,.1);
       if (variant==='side') assert(heard.some(v=>(v.pan-.1)*sign>0));
       if (kind==='piano') {
-        assert(heard.length>=12);
+        assert(heard.length>=6);
         assert.equal(heard.at(-1).pitch,60);
         assert(heard.some(n=>n.pitch>=65));
       }
@@ -196,7 +197,46 @@ for (const kind of Object.keys(instruments)) {
 for (const step of [33,50,80,100,125]) {
   const p=perform('piano','front',{step});
   assert.deepEqual(p.phases,[1,2,3]);
-  assert(p.heard.length>=12);
+  assert(p.heard.length>=5);
+  assert.equal(p.heard.at(-1).started*1000,p.times.at(-1));
+}
+for (const variant of ['front','side']) {
+  const fast=perform('piano',variant,{duration:820});
+  const slow=perform('piano',variant,{duration:3500});
+  assert.deepEqual(slow.phases,[1,2,3]);
+  const span=r=>r.heard.at(-1).started-r.heard[0].started;
+  assert(span(slow)>span(fast)*2);
+  assert(slow.heard.length>fast.heard.length);
+}
+const regular=perform('piano','front',{duration:1450});
+for (const pause of [640,1200]) {
+  const pauseAt=960;
+  const held=perform('piano','front',{duration:1450,pauseAt,pause});
+  assert.deepEqual(held.phases,[1,2,3]);
+  assert.equal(held.runs,1);
+  assert(!held.heard.some(n=>n.started*1000>pauseAt && n.started*1000<=pauseAt+pause));
+  assert(Math.abs(held.times[2]-regular.times[2]-pause)<=40);
+  assert.deepEqual(held.times.slice(0,2),regular.times.slice(0,2));
+}
+// Compare against the actual hip crest, independently of the phase labels.
+// Interleave display frames with repeated depth readings at 6–25 Hz.
+for (const duration of [820,1450,2200,3500]) {
+  for (const cadence of [40,80,120,160]) {
+    const body=new BodyController(pose('front',0,{duration}));
+    let frame, observedAt;
+    const finishes=[];
+    for (let t=0;t<duration+950;t+=40) {
+      if (t%cadence===0) {
+        observedAt=t;
+        frame=pose('front',t,{duration});
+      }
+      const {trajectory}=body.update(frame,t,false,{},observedAt);
+      if (trajectory) finishes.push(t);
+    }
+    assert.equal(finishes.length,1);
+    const crest=260+.76*duration;
+    assert(Math.abs(finishes[0]-crest)<=Math.max(90,1.4*cadence));
+  }
 }
 for (const kind of ['headOnly','noHip','hidden']) {
   const r=perform('piano',kind);
