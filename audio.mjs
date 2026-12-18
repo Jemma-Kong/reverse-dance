@@ -1,4 +1,5 @@
 import { createWave, advanceWave, rollPreview } from './wave-sound.mjs';
+import { satie, keysFor, readSatie, audition } from './satie.mjs';
 
 // Live, gesture-timed adaptation of Bach's BWV 846, Prelude, mm. 1–4.
 // Source: Franz Kroll, Bach-Gesellschaft XIV (1866), p. 1.
@@ -107,6 +108,8 @@ export class Orchestra {
     this.volume = .64;
     this.mixGain = 1;
     this.bar = 0;
+    this.score='bach';
+    this.leadId=0;
     this.loading = new Map();
   }
 
@@ -226,26 +229,40 @@ export class Orchestra {
   }
 
   setPlayers(count) {
+    this.playerCount=count;
     this.ensemble = count>=3;
     this.mixGain = 1 / Math.sqrt(1 + .37 * Math.max(0,count-1));
     if (this.bus) this.bus.gain.setTargetAtTime(this.mixGain,this.context.currentTime,.07);
   }
 
+  get current() {
+    return (this.score==='satie' ? satie : harmony)[this.bar];
+  }
+  keys(kind) {
+    return this.score==='satie' ? keysFor(kind,this.current) : this.current.tones;
+  }
+  setScore(score) {
+    if(this.score===score) return;
+    this.score=score;
+    this.setBar(0);
+  }
   setBar(index) {
     const sustaining=this.bed.length>0;
-    this.bar = (index + harmony.length) % harmony.length;
-    this.silence();
+    const size=this.score==='satie' ? satie.length : harmony.length;
+    this.bar = (index%size + size) % size;
+    // Let a ringing piano key finish while the strings crossfade.
+    if(this.score==='satie') this.stopBed();
+    else this.silence();
     if (sustaining) this.startBed();
   }
 
-  // Sustain the two left-hand notes of the selected BWV 846 measure.
-  // Move the lower one down an octave into the cello register.
+  // Sustain a reduction of the selected score in the cello register.
   // This layer has no metronome, timer, or attack on every pose frame.
   startBed() {
     if (this.bed.length) return;
-    const [lo,hi]=harmony[this.bar].tones;
-    for (const [i,pitch] of [lo-12,hi].entries()) {
-      const v=this.note('bed','cello',pitch,0,i ? .19 : -.19,true,0,'bed');
+    const [lo,hi]=this.current.tones;
+    for (const [i,pitch] of (this.current.strings ?? [lo-12,hi]).entries()) {
+      const v=this.note('bed','cello',pitch,0,[-.19,.19,.07][i],true,0,'bed');
       if (!v) {
         this.stopBed();
         throw new Error('弦乐底音未能启动，请点「播放底音」重试。');
@@ -264,12 +281,13 @@ export class Orchestra {
   shapeBed(motion) {
     if (!this.bed.length) return;
     const now=this.context.currentTime;
-    if (motion && now-this.bedAt<.065) return;
+    if (motion && now-this.bedAt<.065 && motion.extent<=this.bedEnergy) return;
+    this.bedEnergy=motion?.extent ?? 0;
     this.bedAt=now;
     const height=motion?.height ?? .45;
     const energy=motion ? clamp(motion.extent*.7+motion.speed*.3,0,1) : 0;
     for (const [i,v] of this.bed.entries()) {
-      const idle=v.level*this.bedLevel*(i ? .185 : .36);
+      const idle=v.level*this.bedLevel*(this.score==='satie' ? [.24,.135,.082][i] : i ? .185 : .36);
       const open=i ? .8*height : -.18;
       const smooth=(p,base,active)=>{
         p.cancelScheduledValues(now);
@@ -381,14 +399,17 @@ export class Orchestra {
     }
     const { degree, force, openness } = gesture;
     this.shapeBed({height:degree/4,extent:openness,speed:force});
-    const tones = harmony[this.bar].tones;
-    const pitch = pitchFor(kind, tones[degree]);
-    const volume = (.29 + .31 * force) * (kind === 'cello' ? .78 : 1);
+    const tones = this.keys(kind);
+    // A partner changing harmony cannot retrigger a stationary hand.
+    const pitch = previous?.kind===kind && previous.degree===degree ?
+      previous.pitch : pitchFor(kind, tones[degree]);
+    const volume = (.29 + .31 * force) * (kind === 'cello' ? .78 : 1) *
+      (this.score==='satie' && gesture.x!=null ? .74 : 1);
     const location = pan + clamp(gesture.x ?? 0,-1,1)*.16;
     if (previous && previous.kind === kind &&
-        (previous.degree === degree || (previous.bowed && Math.abs(pitch-previous.root) <= 6))) {
+        (previous.pitch === pitch || (previous.bowed && Math.abs(pitch-previous.root) <= 6))) {
       const now = this.context.currentTime;
-      if (previous.bowed && previous.degree !== degree) {
+      if (previous.bowed && previous.pitch !== pitch) {
         previous.source.playbackRate.setTargetAtTime(rateFor(pitch, previous.root), now, .037);
       }
       previous.gain.gain.setTargetAtTime(volume*previous.level, now, .078);
@@ -408,7 +429,7 @@ export class Orchestra {
   }
 
   preview(kind) {
-    const pitch = harmony[this.bar].tones[2];
+    const pitch = this.keys(kind)[2];
     const note = kind === 'kit' ? 1 : pitchFor(kind, pitch);
     this.silence('preview');
     const voice = this.note('preview', kind, note, .62, 0);
@@ -421,19 +442,27 @@ export class Orchestra {
   followRoll(id,kind,frame,pan=0,preview=false) {
     let run=this.waves.get(id);
     if (!frame) {
-      if (run?.live && run.phase<3) this.silence(id,true);
+      if (run?.live && run.phase<3) {
+        if(run.bar) this.waves.delete(id);
+        else this.silence(id,true);
+      }
       return;
     }
     const now=this.context.currentTime;
     if (frame.extent!=null) this.shapeBed(frame);
     if (!frame.variant && run && !run.variant && run.kind===kind && run.degree===frame.degree &&
         now-run.first<.28) return run.stopAt-now;
-    const continuing=run?.live && !preview && run.kind===kind &&
+    const continuing=run?.live && !preview && run.kind===kind && run.started===frame.started &&
       run.variant===frame.variant && run.phase<3 && run.phase<=frame.phase;
     if (!continuing) {
       this.arm(id,kind,null);
       this.silence(id,true);
-      run=createWave(kind,harmony[this.bar].tones,frame,now,preview,this.ensemble && !preview);
+      run=createWave(kind,this.current.tones,frame,now,preview,this.ensemble && !preview);
+      run.started=frame.started;
+      if(this.score==='satie') {
+        run.bar=this.current;
+        run.support=!preview && this.playerCount>1 && id!==this.leadId;
+      }
       this.waves.set(id,run);
     }
     const play=(tone,level,position,at,hold,tail)=>{
@@ -441,11 +470,19 @@ export class Orchestra {
       const delay=Math.max(0,at-this.context.currentTime);
       const voice=this.note(id,kind,pitch,level,position,false,delay,'wave');
       if (!voice) return;
+      if(run.bar && kind==='cello' && run.lastVoice && !delay) {
+        // Shorten the previous bow only once its successor has arrived.
+        this.release(run.lastVoice,.32,.13);
+      }
       voice.effect=true;
       run.lastVoice=voice;
       this.release(voice,tail,hold);
     };
-    if (preview) {
+    if(run.bar) {
+      run.controls={height:frame.height??.5,extent:frame.extent??.6,speed:frame.speed??.5};
+      if(preview || !frame.variant) audition(run,frame,pan,now,play);
+      else readSatie(run,frame,pan,now,play);
+    } else if (preview) {
       const scale=1.32-.64*(frame.speed ?? .5);
       for (const point of rollPreview) {
         const at=now+point.at*scale;
@@ -460,8 +497,11 @@ export class Orchestra {
     const {type,degree,power,direction,variant} = action;
     if (type==='wave') return this.followRoll(id,kind,action,pan,!!variant && action.phase==null);
     const kit = kind === 'kit';
-    const tones = harmony[this.bar].tones;
-    const pitch = kit ? Number(degree>=2) : pitchFor(kind,tones[degree]);
+    const tones = this.keys(kind);
+    const soft=this.score==='satie';
+    const backFlick=action.axis==='depth' && direction<0;
+    const key=soft && type==='flick' ? clamp(degree+(backFlick ? -1 : 1),0,4) : degree;
+    const pitch = kit ? Number(degree>=2) : pitchFor(kind,tones[key]);
     const volume = (.35 + .29*power)*(kind==='cello' ? .85 : 1);
     this.shapeBed({height:degree/4,extent:power,speed:type==='flick' ? 1 : .5});
     this.silence(id,true);
@@ -472,9 +512,20 @@ export class Orchestra {
     };
     const depth=action.axis==='depth';
     const offset=depth ? (action.side ? .16 : -.16) : direction*.26;
-    const voice = play(volume,type==='flick' ? offset : 0);
+    const voice = play(volume*(soft ? .76 : 1),type==='flick' ? offset : 0);
     if (!voice) return;
     if (type === 'circle') {
+      if(soft) {
+        // A single resonating string traces the direction of the circle.
+        const p=voice.position?.pan, now=this.context.currentTime;
+        if(p) {
+          p.setTargetAtTime(clamp(pan-.47*direction,-.65,.65),now,.075);
+          p.setTargetAtTime(clamp(pan+.47*direction,-.65,.65),now+.23,.18);
+          p.setTargetAtTime(pan,now+.62,.25);
+        }
+        this.release(voice,1.1,.48);
+        return;
+      }
       this.release(voice,.72,.39);
       const first = play(volume*.33,-direction*.56,.155);
       const second = play(volume*.15,direction*.56,.31);
@@ -488,7 +539,7 @@ export class Orchestra {
   }
 
   accent(id, kind, part, power, pan = 0, side = 0) {
-    const tones = harmony[this.bar].tones;
+    const tones = this.keys(kind);
     const force = clamp(power, .1, 1);
     // One landing can produce a foot, arm and torso event together. Merge
     // only near-simultaneous attacks on the same player's same sample.

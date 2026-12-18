@@ -66,7 +66,7 @@
         <div class="bar">
           <div id="harmonyControls">
             <button class="transport" id="back" aria-label="前一小节" title="前一小节（←）">‹</button>
-            <div class="harmony"><b id="chord">C</b><span id="measure">第 1 小节</span></div>
+            <div class="harmony"><b id="chord">Gmaj7</b><span id="measure">第 1 小节</span></div>
             <button class="transport" id="next" aria-label="后一小节" title="后一小节（→）">›</button>
           </div>
           <div class="barActions">
@@ -79,13 +79,19 @@
           </div>
         </div>
         <div class="flowControls">
+          <label class="scoreLabel">曲风
+            <select id="score" aria-label="演奏曲风">
+              <option value="satie">水面 · 萨蒂</option>
+              <option value="bach">古典 · 巴赫与莫扎特</option>
+            </select>
+          </label>
           <div>
             <button id="bed" type="button" aria-pressed="false" title="摄像头开启后自动持续演奏，可随时关闭">播放底音</button>
             <label>弦乐<input type="range" id="bedMix" min="0" max="100" value="32" aria-label="弦乐底音音量"></label>
           </div>
           <button id="protect" type="button" aria-pressed="true" title="每位舞者独立保护，Wave 或画圈收尾时暂时忽略其他动作">完整奏完 · 开</button>
         </div>
-        <p id="message" role="status">开摄像头后，弦乐轻声铺底。抬高手臂提高音区，动作越大起伏越宽，动作越快音符越密。</p>
+        <p id="message" role="status">抬手到肩高，停一下听第一声。再做前 Wave，让头、胸、胯依次前推，试试中途停住再继续。</p>
         <p id="audioStatus" role="status" hidden></p>
         <section class="gestures" aria-label="手势与声音">
           <div class="gestureTitle"><h2>动作试音</h2><span id="waveReadout">点「前 Wave」试听当前乐器</span></div>
@@ -117,7 +123,7 @@
             </button>
             <button type="button" data-shape="circle">
               <svg viewBox="0 0 48 32" aria-hidden="true"><path d="M34 11a12 12 0 1 0 1 8m-8-9 8 2 1-8"/></svg>
-              <span>画圈 · 回声<small>胸前画一整圈</small></span>
+              <span>画圈 · 环绕<small>胸前画一整圈</small></span>
             </button>
             <button type="button" data-shape="flick" title="露出手指和手肘，手腕向前或向后快速一甩，可以自然回弹">
               <svg viewBox="0 0 48 32" aria-hidden="true"><path d="M4 24Q24 26 42 7M30 8l12-1-2 11M8 17l10-1M13 10h9"/></svg>
@@ -136,11 +142,17 @@
           <h2>身体声部</h2><span id="current">舞者 1</span>
         </div>
         <div id="parts"></div>
+        <div class="wristControl">
+          <label for="wristGain">甩腕灵敏度</label>
+          <input id="wristGain" type="range" min="75" max="135" step="5" value="100">
+          <output id="wristValue" for="wristGain">100%</output>
+          <small>仅调当前舞者。甩腕没响就调高，误触多就调低。</small>
+        </div>
         <div class="instructions" id="instructions"></div>
       </aside>
     </div>
     <footer>
-      <span>乐谱改编自莫扎特 K.545 第一乐章和巴赫 BWV 846 前奏曲</span>
+      <span>改编自萨蒂《第一号裸体舞曲》、莫扎特 K.545 和巴赫 BWV 846</span>
       <span>音色来自 <a href="https://github.com/sgossner/VSCO-2-CE" target="_blank" rel="noopener">VSCO 2 CE</a> · 摄像头画面仅在本机处理</span>
     </footer>
   </main>

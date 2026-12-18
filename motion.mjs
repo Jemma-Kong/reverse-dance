@@ -137,6 +137,7 @@ export class BodyController {
     this.front = new FrontWave();
     this.sideWave = new SideWave();
     this.nextEffect = -Infinity;
+    this.pathAfter = -Infinity;
     this.headFilter = new OneEuro();
     this.coreFilter = new OneEuro();
     this.readyAt = [null, null];
@@ -146,7 +147,7 @@ export class BodyController {
     this.degree = null;
   }
 
-  update(pose, time, drummer = false, enabled = {}, depthTime = time) {
+  update(pose, time, drummer = false, enabled = {}, depthTime = time, sensitivity=1) {
     const {points, shoulders, hips, aspect, scale} = pose;
     const dt = time - this.lastFrame;
     const events = [];
@@ -167,9 +168,13 @@ export class BodyController {
 
     const wrists = [points[15],points[16]];
     const bodyOn = enabled.core !== false;
-    const forward=bodyOn ? frontPose(pose,visible) : null;
+    const rawPose=pose.depthPose===undefined ? pose : pose.depthPose;
+    const forward=bodyOn && rawPose ? frontPose(rawPose,visible) : null;
     const lateral=bodyOn ? sidePose(pose,visible) : null;
-    const front = this.front.update(forward,time,depthTime);
+    // Do not advance head and chest on repeated depth observations.
+    const fresh=depthTime>this.depthAt || this.depthAt===undefined;
+    const front = fresh ? this.front.update(forward,time,depthTime) : null;
+    if(fresh) this.depthAt=depthTime;
     const sideWave = this.sideWave.update(lateral,time);
     // A single roll can move on both axes. Keep its original direction
     // from the first attack instead of restarting when the estimates cross.
@@ -241,15 +246,19 @@ export class BodyController {
       const depthPose=pose.depthPose===undefined ? pose : pose.depthPose;
       const sample=point && !(waveMotion?.phase>=2) && depthPose && depthTime>this.flicks[side].last ?
         wristSample(depthPose,side,visible) : null;
-      const snap=this.flicks[side].update(sample,depthTime);
-      if (snap) this.paths[side].reset();
-      const action=snap ?? this.paths[side].update(waveMotion ? null : point,time);
-      if (action && time>=this.nextEffect && (!trajectory || action.power>trajectory.power))
+      const snap=this.flicks[side].update(sample,depthTime,sensitivity);
+      const trace=this.paths[side].update(waveMotion?.phase>=2 ? null : point,time);
+      const action=trace?.type==='circle' || trace?.type==='wave' ? trace : snap ?? trace;
+      // A complete path carries more evidence than a brake at its first
+      // turn. Keep the cooldown for repeated impulses only.
+      if (action && (time>=this.nextEffect || ((action.type==='circle' || action.axis==='x') && time>=this.pathAfter)) &&
+          (!trajectory || (trajectory.type==='flick' && action.type!=='flick') ||
+            (trajectory.type===action.type && action.power>trajectory.power)))
         trajectory = {...action,side};
     }
     // Merely looking forward is a tentative start. A verified wrist snap
     // can supersede it, but never interrupt a confirmed chest or shoulder.
-    if (waveMotion?.phase===1 && trajectory?.axis==='depth') {
+    if (waveMotion?.phase===1 && (trajectory || this.waveHand!=null)) {
       leading.stage=0;
       leading.armed=false;
       leading.ready=time+180;
@@ -259,6 +268,7 @@ export class BodyController {
       trajectory = {...waveMotion};
       this.nextEffect = time+150;
     } else if (trajectory) this.nextEffect = time+220;
+    if(trajectory && trajectory.type!=='flick') this.pathAfter=this.nextEffect;
     // Only the hand that started the wave may continue it. A new
     // recognized gesture or a body wave takes over without a queued tail.
     if (waveMotion || trajectory) this.waveHand=trajectory?.type==='wave' ? trajectory.side : null;
@@ -288,7 +298,10 @@ export class BodyController {
       // the existing note, without feeding guessed points to HandPath.
       arm = {...this.lastArm.gesture, occluded:true};
     } else if (raised.length) {
-      const high = raised[0];
+      // Avoid alternating control between wrists that are nearly level.
+      const last=this.lastArm && wrists[this.lastArm.side];
+      const high=visible(last) && last.y-raised[0].y<.11*scale ? last : raised[0];
+      if(last && last!==high) this.handFilter=new OneEuro();
       const rawHeight = (shoulders.y - high.y) / scale;
       const height = this.handFilter.sample(rawHeight, time);
       const position = (height + .48) / .32;

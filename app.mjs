@@ -1,6 +1,6 @@
-import { Orchestra, harmony, instruments } from './audio.mjs?v=16';
+import { Orchestra, instruments } from './audio.mjs?v=17';
 import { HandPath } from './trajectory.mjs';
-import { createTrack, describe, assign, trackPose } from './motion.mjs';
+import { createTrack, describe, assign, trackPose, visible } from './motion.mjs';
 import { Stage, colors } from './stage.mjs?v=10';
 import { makeBand, setInstrument, partsFor } from './ensemble.mjs?v=8';
 import { createVision } from './vision.mjs?v=8';
@@ -9,6 +9,7 @@ import { JointTracker } from './flow.mjs?v=3';
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
 const stage = new Stage(ui);
 const sound = new Orchestra();
+sound.setScore('satie');
 // Only audio needs to wait for the embedded recordings. A truncated bank
 // still leaves the camera and ensemble controls usable with WAV loading.
 function installBank() {
@@ -130,6 +131,7 @@ function stopPlayer(player) {
   player.effect = null;
   player.lastNote = null;
   player.activity = {};
+  player.accentAfter=0;
   stage.highlight(player.id,null);
 }
 
@@ -197,13 +199,31 @@ ui.protect.onclick=()=>{
   ui.protect.textContent=sound.protect ? '完整奏完 · 开' : '完整奏完 · 关';
 };
 
+function showMeasure() {
+  ui.chord.textContent=sound.current.name;
+  ui.measure.textContent='第 '+(sound.bar+1)+' 小节';
+}
 function changeMeasure(delta) {
   if (!leader()) return;
   sound.setBar(sound.bar + delta);
-  ui.chord.textContent = harmony[sound.bar].name;
-  ui.measure.textContent = '第 '+(sound.bar+1)+' 小节';
-  for (const player of players) stopPlayer(player);
+  showMeasure();
+  if(sound.score!=='satie') players.forEach(stopPlayer);
 }
+ui.score.value=sound.score;
+ui.score.onchange=()=>{
+  endManual();
+  players.forEach(stopPlayer);
+  sound.setScore(ui.score.value);
+  showMeasure();
+  describeBand();
+  ui.score.blur();
+};
+ui.wristGain.oninput=()=>{
+  const value=Number(ui.wristGain.value);
+  players[selected].sensitivity=value/100;
+  ui.wristValue.textContent=value+'%';
+};
+showMeasure();
 ui.back.onclick = () => changeMeasure(-1);
 ui.next.onclick = () => changeMeasure(1);
 
@@ -215,7 +235,8 @@ function describeBand() {
   ui.order.textContent = n === 1 ? '选择你的乐器' : '每人可随时选乐器';
   ui.harmonyControls.hidden = !lead;
   ui.instructions.textContent = (n > 1 ? '从左到右入镜。每人都能换乐器，旋律乐器可重复选。选「鼓点」会与原鼓手交换乐器。' : '选「鼓点」可以单独练鼓。') +
-    (lead ? (n > 1 ? '舞者 '+(lead.id+1)+' ' : '')+'双手举过头顶约一秒切换和声。' : '左右手各抬一次，放下后再抬。');
+    (lead ? sound.score==='satie' ? '领奏者完成 Wave 后，弦乐会自然换和声。' :
+      '领奏者双手举过头顶约一秒切换和声。' : '左右手各抬一次，放下后再抬。');
   if (n === 1) return drums ? '先放下双手，再抬至肩高。左手低鼓，右手手鼓，点头摇沙锤。' : originalMessage;
   const role = drums ? '舞者 '+(drums.id+1)+' 负责鼓点。' : '当前没有鼓手。';
   return role+n+' 人在同一台摄像头前从左到右站好，入镜后自动开始。';
@@ -233,6 +254,8 @@ function choose(id) {
   previewId++;
   audioStatus('');
   selected = id;
+  ui.wristGain.value=String(Math.round(100*(players[id].sensitivity??1)));
+  ui.wristValue.textContent=ui.wristGain.value+'%';
   showWaveNotes();
   const drums = players[id].kind === 'kit';
   stage.showInstrument(drums);
@@ -283,7 +306,10 @@ function choose(id) {
 }
 
 function renderPlayers() {
-  const updateMix = () => sound.setPlayers(players.filter(p=>!p.muted).length);
+  const updateMix = () => {
+    sound.setPlayers(players.filter(p=>!p.muted).length);
+    sound.leadId=players.find(p=>!p.muted && p.kind!=='kit')?.id ?? -1;
+  };
   updateMix();
   ui.players.replaceChildren();
   for (const player of players) {
@@ -302,6 +328,7 @@ function renderPlayers() {
     select.onchange = () => {
       const before = players.map(p => p.kind);
       setInstrument(players,player,select.value);
+      updateMix();
       for (const p of players) {
         if (before[p.id] === p.kind) continue;
         stopPlayer(p);
@@ -390,8 +417,7 @@ function playTrajectory(player,action) {
   const tail = sound.trajectory(player.id,player.kind,action,pan(player.id));
   if (tail) player.effect.until = now+tail*1000;
   if (type==='wave' || type==='circle') {
-    // A live circle's final echo attacks at 310 ms. Let it ring naturally
-    // without suppressing the next intentional wrist stroke for a full second.
+    // Keep the stereo sweep or classical echoes clear of other attacks.
     const lock=type==='circle' && session ? .42 : tail ?? 1.19;
     player.effect.lockedUntil=sound.context.currentTime+lock;
   }
@@ -448,6 +474,26 @@ function trigger(player, part, power = .75, side = 0) {
   flash(player,part,player.kind === 'kit' ? label : info[0]);
 }
 
+// Keep the strongest enabled accent per dancer outside the movement
+// of a lead gesture. A drummer can still play both hands independently.
+function playAccents(player,result,time) {
+  if(player.muted || sound.protected(player)) return;
+  const kit=player.kind==='kit';
+  if(result.trajectory || result.waveMotion) {
+    player.accentAfter=time+(kit ? 125 : 310);
+    return;
+  }
+  if(time<player.accentAfter) return;
+  const active=result.events.filter(e=>player.enabled[e.part]);
+  const strokes=active.filter(e=>e.part==='arm' || e.part==='foot');
+  const strongest=active.sort((a,b)=>b.power-a.power)[0];
+  for(const e of strokes.length ? strokes : strongest ? [strongest] : []) {
+    if(e.part==='arm' && player.effect?.hold>time) continue;
+    if(!kit && player.phrase.lastAttack>time-180) continue;
+    trigger(player,e.part,e.power,e.side);
+    player.accentAfter=time+(kit ? 70 : 300);
+  }
+}
 // The pose detector may also send a confirmed trajectory on the final
 // frame. Consume that frame once here, never replay the button preview.
 function playMotion(player,result) {
@@ -500,7 +546,7 @@ function showWaveNotes() {
   const now=sound.context?.currentTime ?? 0;
   const notes=wave?.notes.filter(n=>n.at<=now).slice(-10) ?? [];
   const name=instruments[kind];
-  const degrees=['1','','2','','3','4','','5','','6','','7'];
+  const degrees=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'];
   const line=notes.map(n=>kind==='kit' ? '●' : degrees[n.pitch%12]).join(' ');
   const label=line ? name+' · '+line+(sound.protected(player) ? '  · 完整演奏中' : '') :
     '点「前 Wave」试听'+name+'，头起音，胸推高，胯回落';
@@ -758,6 +804,7 @@ function updateLive(landmarks, time) {
     liveMessage();
   }
   const matches = assign(state.tracks,poses,time);
+  state.feedback=players[selected].muted ? '当前舞者已静音' : '';
   let missingFeet = false;
   for (const [id,index] of matches.entries()) {
     const track = state.tracks[id];
@@ -791,25 +838,37 @@ function updateLive(landmarks, time) {
     }
     trackPose(track,pose,time);
     const isDrummer = player.kind === 'kit';
-    const result = track.body.update(pose,time,isDrummer,player.enabled,state.depthTime);
-    if (isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
+    const result = track.body.update(pose,time,isDrummer,player.enabled,state.depthTime,player.sensitivity);
+    if (id===selected && isDrummer && !result.feetVisible && player.enabled.foot && !player.muted) missingFeet = true;
     player.state = '已追踪';
     if (state.sounds[id] !== 'ready' || sound.context?.state !== 'running') continue;
-    if (result.change && player === leader() && player.enabled.arm && !player.muted &&
+    if (result.change && sound.score!=='satie' && player === leader() && player.enabled.arm && !player.muted &&
         !band.some(p=>sound.protected(p))) changeMeasure(1);
     playMotion(player,result);
-    for (const event of result.events) {
-      if (sound.protected(player) || result.waveMotion) continue;
-      if (event.part==='arm' && player.effect?.hold>time) continue;
-      trigger(player,event.part,event.power,event.side);
+    if(sound.score==='satie' && id===sound.leadId && result.waveMotion?.phase===3 &&
+        player.enabled[result.waveMotion.part] && !player.muted && time>=(state.changeAfter??0)) {
+      changeMeasure(1);
+      state.changeAfter=time+2300;
     }
+    playAccents(player,result,time);
     if (result.waveHint && !player.muted) names[id]+=' · '+result.waveHint;
     else if (player.effect?.until>time) names[id]+=' · '+player.effect.label;
+    else if (!player.muted && !isDrummer && result.arm && !result.arm.occluded) {
+      names[id]+=' · '+(result.arm.degree+1)+' / 5';
+    }
+    if(id===selected && !player.muted) {
+      const hands=[15,16].filter(j=>visible(pose.points[j]));
+      const status=result.waveHint || (player.effect?.until>time ? player.effect.label :
+        !hands.length ? '请让手腕入镜' : !pose.hipsVisible && player.enabled.core ?
+        '手臂可用，身体 Wave 需露出胯部' :
+        !isDrummer && result.arm ? '音区 '+(result.arm.degree+1)+' / 5' : '已就绪');
+      state.feedback='舞者 '+(id+1)+' · '+status;
+    }
   }
   const lost = state.tracks.some(track=>track.paused);
   ui.tip.textContent = lost ? (band.length === 1 ? '回到镜头前即可继续' : '暂时失去跟踪的舞者入镜后会自动恢复') :
     missingFeet ? '鼓手可抬手演奏，脚踝入镜后也可踏步' :
-    leader() ? '舞者 '+(leader().id+1)+' 举起双手约一秒切换和声' : '左手低鼓，右手手鼓，点头摇沙锤';
+    state.feedback || '正在确认舞者位置和音色';
   stage.drawPoses(poses, poses.map((_,i)=>matches.indexOf(i)),names);
 }
 
@@ -834,16 +893,22 @@ function capture(state) {
     let sent = false;
     try {
       const snapshot = tracker.frame(video,time);
-      updateLive(snapshot,time);
-      if (state.busy) return;
+      if (state.busy) {
+        if(time-state.lastResult>=25) updateLive(snapshot,time);
+        return;
+      }
       sent = state.busy = true;
       const poses = await vision.detect(video,time);
       if (session !== state || state.vision !== vision) return;
       const duration = performance.now()-time;
       state.cost = state.cost ? .8*state.cost + .2*duration : duration;
-      tracker.detect(poses,snapshot,performance.now());
+      const received=performance.now();
+      tracker.detect(poses,snapshot,received);
       state.depthTime=time;
       state.depthPoses=poses.map(p=>describe(p,video.videoWidth/video.videoHeight));
+      // Submit the corrected joints immediately, without waiting for the
+      // following camera frame. Depth and fingertips share one capture ID.
+      updateLive(tracker.poses,received);
     } catch (error) {
       if (session === state && state.vision === vision) previewOnly(state, error);
     } finally {
